@@ -44,6 +44,6 @@ enum KeychainHelper {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        return SecItemDelete(query as CFDictionary, nil) == errSecSuccess
+        return SecItemDelete(query as CFDictionary) == errSecSuccess
     }
 }
