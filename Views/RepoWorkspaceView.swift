@@ -1,0 +1,1026 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+private enum ActiveDocumentPicker: Identifiable {
+    case zip
+    case files
+
+    var id: Int {
+        switch self {
+        case .zip: return 1
+        case .files: return 2
+        }
+    }
+}
+
+private struct ShareFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private struct DocumentPickerSheet: UIViewControllerRepresentable {
+    let contentTypes: [UTType]
+    let allowsMultipleSelection: Bool
+    let onPick: ([URL]) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
+        picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping ([URL]) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            let fm = FileManager.default
+            let stagingDir = fm.temporaryDirectory.appendingPathComponent("GitLitePick_\(UUID().uuidString)")
+            try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+            var copiedURLs: [URL] = []
+            for url in urls {
+                let dest = stagingDir.appendingPathComponent(url.lastPathComponent)
+                try? fm.removeItem(at: dest)
+                if (try? fm.copyItem(at: url, to: dest)) != nil {
+                    copiedURLs.append(dest)
+                }
+            }
+            onPick(copiedURLs)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
+
+struct RepoWorkspaceView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+
+    @State private var selectedTab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Chế độ", selection: $selectedTab) {
+                Text("Push").tag(0)
+                Text("Files").tag(1)
+                Text("Releases").tag(2)
+                Text("Actions").tag(3)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+
+            switch selectedTab {
+            case 0:
+                PushView(
+                    repo: repo,
+                    onOpenReleases: { selectedTab = 2 },
+                    onOpenActions: { selectedTab = 3 }
+                )
+            case 1:
+                FileBrowserView(repo: repo)
+            case 2:
+                ReleasesView(repo: repo)
+            default:
+                ActionsView(repo: repo)
+            }
+        }
+        .navigationTitle(repo.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct PushView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+    let onOpenReleases: () -> Void
+    let onOpenActions: () -> Void
+
+    @State private var branches: [GitHubBranch] = []
+    @State private var selectedBranch: String = ""
+    @State private var stagedFiles: [StagedFile] = []
+    @State private var targetPrefix: String = ""
+    @State private var stripZipRootFolder: Bool = false
+    @State private var commitMessage: String = ""
+
+    @State private var activePicker: ActiveDocumentPicker?
+    @State private var isImporting = false
+    @State private var editingFileIndex: Int?
+    @State private var editingPathText: String = ""
+
+    @State private var isPushing = false
+    @State private var progressText = ""
+    @State private var progressValue: Double = 0
+    @State private var errorMessage: String?
+    @State private var lastCommitSHA: String?
+
+    var body: some View {
+        Form {
+            Section("Nhánh & Thư mục đích") {
+                if branches.isEmpty {
+                    HStack {
+                        Text("Nhánh")
+                        Spacer()
+                        Text(selectedBranch.isEmpty ? repo.defaultBranch : selectedBranch)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Picker("Nhánh", selection: $selectedBranch) {
+                        ForEach(branches) { branch in
+                            Text(branch.name).tag(branch.name)
+                        }
+                    }
+                }
+
+                TextField("Thư mục đích (để trống = thư mục gốc)", text: $targetPrefix)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(.subheadline, design: .monospaced))
+
+                Toggle("Bỏ thư mục gốc bọc ngoài file ZIP", isOn: $stripZipRootFolder)
+            }
+
+            Section {
+                Button {
+                    activePicker = .zip
+                } label: {
+                    Label("Chọn file .zip (tự giải nén)", systemImage: "doc.zipper")
+                }
+                .disabled(isImporting || isPushing)
+
+                Button {
+                    activePicker = .files
+                } label: {
+                    Label("Chọn file lẻ (nhiều file)", systemImage: "doc.badge.plus")
+                }
+                .disabled(isImporting || isPushing)
+
+                if isImporting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Đang đọc & giải nén file...")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Chọn file để đẩy lên")
+            }
+
+            if !stagedFiles.isEmpty {
+                Section {
+                    ForEach(Array(stagedFiles.enumerated()), id: \.element.id) { index, file in
+                        Button {
+                            editingFileIndex = index
+                            editingPathText = file.relativePath
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(effectivePath(for: file.relativePath))
+                                        .font(.system(.footnote, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Text(file.formattedSize)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "pencil")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        stagedFiles.remove(atOffsets: offsets)
+                    }
+
+                    Button(role: .destructive) {
+                        stagedFiles.removeAll()
+                    } label: {
+                        Label("Xóa tất cả danh sách", systemImage: "trash")
+                    }
+                } header: {
+                    Text("Sẵn sàng push (\(stagedFiles.count) file)")
+                } footer: {
+                    Text("Chạm vào từng file để sửa đường dẫn đích, vuốt sang trái để bỏ bớt.")
+                }
+            }
+
+            Section("Commit & Push") {
+                TextField("Commit message (mặc định: Update files via GitLite)", text: $commitMessage)
+
+                if isPushing {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: progressValue)
+                        Text(progressText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Button {
+                    Task { await performPush() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isPushing {
+                            ProgressView()
+                                .padding(.trailing, 6)
+                            Text("Đang đẩy lên GitHub...")
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                            Text("Commit & Push (\(stagedFiles.count) file)")
+                                .fontWeight(.semibold)
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isPushing || isImporting || stagedFiles.isEmpty)
+            }
+
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if let sha = lastCommitSHA {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Push thành công! Commit: \(String(sha.prefix(7)))", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.subheadline.weight(.semibold))
+
+                        HStack(spacing: 16) {
+                            Button("Xem Actions →") {
+                                onOpenActions()
+                            }
+                            Button("Mở Releases →") {
+                                onOpenReleases()
+                            }
+                        }
+                        .font(.subheadline)
+                    }
+                }
+            }
+        }
+        .task {
+            selectedBranch = repo.defaultBranch
+            await loadBranches()
+        }
+        .sheet(item: $activePicker) { picker in
+            switch picker {
+            case .zip:
+                DocumentPickerSheet(
+                    contentTypes: [.zip, .archive],
+                    allowsMultipleSelection: false,
+                    onPick: { urls in
+                        activePicker = nil
+                        handlePickedZip(urls)
+                    },
+                    onCancel: {
+                        activePicker = nil
+                    }
+                )
+                .ignoresSafeArea()
+            case .files:
+                DocumentPickerSheet(
+                    contentTypes: [.item],
+                    allowsMultipleSelection: true,
+                    onPick: { urls in
+                        activePicker = nil
+                        handlePickedFiles(urls)
+                    },
+                    onCancel: {
+                        activePicker = nil
+                    }
+                )
+                .ignoresSafeArea()
+            }
+        }
+        .alert("Sửa đường dẫn trên Repo", isPresented: Binding(
+            get: { editingFileIndex != nil },
+            set: { if !$0 { editingFileIndex = nil } }
+        )) {
+            TextField("VD: Sources/App.swift", text: $editingPathText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Lưu") {
+                if let idx = editingFileIndex, stagedFiles.indices.contains(idx) {
+                    let clean = editingPathText.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                    if !clean.isEmpty {
+                        stagedFiles[idx].relativePath = clean
+                    }
+                }
+                editingFileIndex = nil
+            }
+            Button("Hủy", role: .cancel) {
+                editingFileIndex = nil
+            }
+        }
+    }
+
+    private func effectivePath(for relativePath: String) -> String {
+        let prefix = targetPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        return prefix.isEmpty ? cleanRel : "\(prefix)/\(cleanRel)"
+    }
+
+    private func loadBranches() async {
+        guard let client = appState.apiClient else { return }
+        if let fetched = try? await client.fetchBranches(owner: repo.owner.login, repo: repo.name) {
+            branches = fetched
+            if !fetched.contains(where: { $0.name == selectedBranch }), let first = fetched.first {
+                selectedBranch = first.name
+            }
+        }
+    }
+
+    private func handlePickedZip(_ urls: [URL]) {
+        guard let zipURL = urls.first else { return }
+        errorMessage = nil
+        lastCommitSHA = nil
+        isImporting = true
+        let stripRoot = stripZipRootFolder
+
+        Task.detached(priority: .userInitiated) {
+            defer {
+                try? FileManager.default.removeItem(at: zipURL.deletingLastPathComponent())
+            }
+            do {
+                let extracted = try ZipExtractor.extractFiles(
+                    from: zipURL,
+                    stripSingleRootFolder: stripRoot
+                )
+                await MainActor.run {
+                    self.mergeStagedFiles(extracted)
+                    self.isImporting = false
+                }
+            } catch {
+                await MainActor.run {
+                    self.errorMessage = "Lỗi giải nén ZIP: \(error.localizedDescription)"
+                    self.isImporting = false
+                }
+            }
+        }
+    }
+
+    private func handlePickedFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        errorMessage = nil
+        lastCommitSHA = nil
+        isImporting = true
+
+        Task.detached(priority: .userInitiated) {
+            defer {
+                if let parent = urls.first?.deletingLastPathComponent() {
+                    try? FileManager.default.removeItem(at: parent)
+                }
+            }
+            var newFiles: [StagedFile] = []
+            for url in urls {
+                if let data = try? Data(contentsOf: url) {
+                    newFiles.append(StagedFile(relativePath: url.lastPathComponent, data: data))
+                }
+            }
+            let resultFiles = newFiles
+            await MainActor.run {
+                self.mergeStagedFiles(resultFiles)
+                self.isImporting = false
+            }
+        }
+    }
+
+    private func mergeStagedFiles(_ incoming: [StagedFile]) {
+        var map = Dictionary(uniqueKeysWithValues: stagedFiles.map { ($0.relativePath, $0) })
+        for file in incoming {
+            map[file.relativePath] = file
+        }
+        stagedFiles = map.values.sorted {
+            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+        }
+    }
+
+    private func performPush() async {
+        guard let client = appState.apiClient else { return }
+        isPushing = true
+        errorMessage = nil
+        lastCommitSHA = nil
+        progressValue = 0.02
+        progressText = "Đang chuẩn bị..."
+        defer { isPushing = false }
+
+        let finalMessage = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Update files via GitLite"
+            : commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let preparedFiles = stagedFiles.map { file in
+            StagedFile(relativePath: effectivePath(for: file.relativePath), data: file.data)
+        }
+
+        do {
+            let sha = try await client.pushFilesAsSingleCommit(
+                owner: repo.owner.login,
+                repo: repo.name,
+                branch: selectedBranch.isEmpty ? repo.defaultBranch : selectedBranch,
+                files: preparedFiles,
+                commitMessage: finalMessage
+            ) { status, value in
+                Task { @MainActor in
+                    self.progressText = status
+                    self.progressValue = value
+                }
+            }
+            lastCommitSHA = sha
+            stagedFiles.removeAll()
+            commitMessage = ""
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct ReleasesView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+
+    @State private var releases: [GitHubRelease] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    @State private var downloadingAssetId: Int?
+    @State private var downloadProgress: Double = 0
+    @State private var shareFileItem: ShareFileItem?
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    Task { await loadReleases() }
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.clockwise")
+                        Text(isLoading ? "Đang tải mới Releases..." : "Làm mới danh sách Releases ngay")
+                        Spacer()
+                        if isLoading {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isLoading)
+            }
+
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if isLoading && releases.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView("Đang tải danh sách Releases...")
+                    Spacer()
+                }
+                .padding(.vertical, 24)
+            } else if releases.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Chưa có Release nào.")
+                        .font(.headline)
+                    Text("Khi workflow build xong và xuất bản Release, file .ipa sẽ hiện tại đây để anh hai tải thẳng về máy hoặc mở bằng ESign.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+            } else {
+                ForEach(releases) { release in
+                    Section {
+                        if release.assets.isEmpty {
+                            Text("Không có file đính kèm trong bản phát hành này.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(release.assets) { asset in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "app.badge.fill" : "doc.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(asset.name.lowercased().hasSuffix(".ipa") ? .blue : .secondary)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(asset.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(2)
+                                            Text(asset.formattedSize)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+
+                                        Spacer()
+
+                                        Button {
+                                            Task { await download(asset: asset) }
+                                        } label: {
+                                            if downloadingAssetId == asset.id {
+                                                ProgressView()
+                                            } else {
+                                                Label("Tải", systemImage: "arrow.down.circle.fill")
+                                                    .font(.subheadline.weight(.semibold))
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(downloadingAssetId != nil)
+                                    }
+
+                                    if downloadingAssetId == asset.id {
+                                        ProgressView(value: downloadProgress)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(release.name?.isEmpty == false ? (release.name ?? release.tagName) : release.tagName)
+                            Spacer()
+                            if let dateStr = release.publishedAt {
+                                Text(formatISO(dateStr))
+                                    .font(.caption2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .refreshable {
+            await loadReleases()
+        }
+        .task {
+            await loadReleases()
+        }
+        .sheet(item: $shareFileItem) { item in
+            ShareSheet(items: [item.url])
+        }
+    }
+
+    private func loadReleases() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            releases = try await client.fetchReleases(owner: repo.owner.login, repo: repo.name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func download(asset: GitHubReleaseAsset) async {
+        guard let client = appState.apiClient else { return }
+        downloadingAssetId = asset.id
+        downloadProgress = 0
+        errorMessage = nil
+        defer { downloadingAssetId = nil }
+
+        do {
+            let localURL = try await client.downloadReleaseAsset(asset: asset) { ratio in
+                Task { @MainActor in
+                    self.downloadProgress = ratio
+                }
+            }
+            shareFileItem = ShareFileItem(url: localURL)
+        } catch {
+            errorMessage = "Lỗi tải \(asset.name): \(error.localizedDescription)"
+        }
+    }
+
+    private func formatISO(_ iso: String) -> String {
+        let parser = ISO8601DateFormatter()
+        guard let date = parser.date(from: iso) else { return "" }
+        let rel = RelativeDateTimeFormatter()
+        rel.locale = Locale(identifier: "vi_VN")
+        rel.unitsStyle = .short
+        return rel.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+struct ActionsView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+
+    @State private var runs: [WorkflowRun] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    Task { await loadRuns() }
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.clockwise")
+                        Text(isLoading ? "Đang cập nhật..." : "Làm mới tiến độ build")
+                        Spacer()
+                        if isLoading {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isLoading)
+            }
+
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if isLoading && runs.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView("Đang tải GitHub Actions...")
+                    Spacer()
+                }
+                .padding(.vertical, 24)
+            } else if runs.isEmpty {
+                Text("Chưa có lượt chạy GitHub Actions nào.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(runs) { run in
+                    NavigationLink(destination: ActionRunDetailView(repo: repo, run: run)) {
+                        HStack(spacing: 12) {
+                            statusIcon(status: run.status, conclusion: run.conclusion)
+                                .font(.title3)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(run.displayTitle ?? run.name ?? "Workflow")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+
+                                HStack(spacing: 8) {
+                                    if let branch = run.headBranch {
+                                        Text(branch)
+                                    }
+                                    Text("•")
+                                    Text(statusLabel(status: run.status, conclusion: run.conclusion))
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .refreshable {
+            await loadRuns()
+        }
+        .task {
+            await loadRuns()
+        }
+    }
+
+    private func loadRuns() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            runs = try await client.fetchWorkflowRuns(owner: repo.owner.login, repo: repo.name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct ActionRunDetailView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+    let run: WorkflowRun
+
+    @State private var jobs: [WorkflowJob] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var autoRefresh = true
+    @State private var selectedLogJob: WorkflowJob?
+
+    private var isStillRunning: Bool {
+        if jobs.isEmpty {
+            return run.status != "completed"
+        }
+        return jobs.contains { $0.status != "completed" }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    statusIcon(status: run.status, conclusion: run.conclusion)
+                        .font(.title2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(run.displayTitle ?? run.name ?? "Workflow")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Nhánh: \(run.headBranch ?? repo.defaultBranch)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle("Tự cập nhật mỗi 5 giây khi đang build", isOn: $autoRefresh)
+
+                if let url = URL(string: run.htmlUrl) {
+                    Link(destination: url) {
+                        Label("Mở trên Safari", systemImage: "safari")
+                    }
+                }
+            }
+
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if isLoading && jobs.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView("Đang tải chi tiết các bước build...")
+                    Spacer()
+                }
+                .padding(.vertical, 20)
+            } else {
+                ForEach(jobs) { job in
+                    Section {
+                        if let steps = job.steps, !steps.isEmpty {
+                            ForEach(steps) { step in
+                                HStack(spacing: 10) {
+                                    statusIcon(status: step.status, conclusion: step.conclusion)
+                                        .font(.subheadline)
+                                    Text("\(step.number). \(step.name)")
+                                        .font(.footnote)
+                                        .foregroundStyle(step.conclusion == "failure" ? .red : .primary)
+                                    Spacer()
+                                }
+                            }
+                        }
+
+                        Button {
+                            selectedLogJob = job
+                        } label: {
+                            Label(
+                                job.conclusion == "failure" ? "Xem & Copy Log lỗi" : "Xem & Copy Log build",
+                                systemImage: "doc.text.magnifyingglass"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(job.conclusion == "failure" ? .red : .blue)
+                        }
+                    } header: {
+                        HStack {
+                            Text(job.name)
+                            Spacer()
+                            Text(statusLabel(status: job.status, conclusion: job.conclusion))
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Tiến độ Build")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await loadJobs() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+        }
+        .refreshable {
+            await loadJobs()
+        }
+        .task {
+            await loadJobs()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if autoRefresh && isStillRunning {
+                    await loadJobs()
+                }
+            }
+        }
+        .sheet(item: $selectedLogJob) { job in
+            NavigationStack {
+                JobLogViewerView(repo: repo, job: job)
+            }
+        }
+    }
+
+    private func loadJobs() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            jobs = try await client.fetchWorkflowJobs(owner: repo.owner.login, repo: repo.name, runId: run.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct JobLogViewerView: View {
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    let repo: GitHubRepo
+    let job: WorkflowJob
+
+    @State private var fullLog = ""
+    @State private var showErrorsOnly = true
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var copyToast: String?
+
+    private var displayedLog: String {
+        guard !fullLog.isEmpty else { return "" }
+        if !showErrorsOnly {
+            return fullLog
+        }
+        let lines = fullLog.components(separatedBy: .newlines)
+        let errorIndices = lines.indices.filter { idx in
+            let lower = lines[idx].lowercased()
+            return lower.contains("error:") || lower.contains("##[error]") || lower.contains("** build failed **")
+        }
+        if errorIndices.isEmpty {
+            return lines.suffix(120).joined(separator: "\n")
+        }
+        var picked = IndexSet()
+        for idx in errorIndices {
+            let start = max(0, idx - 3)
+            let end = min(lines.count - 1, idx + 8)
+            picked.insert(integersIn: start...end)
+        }
+        return picked.map { lines[$0] }.joined(separator: "\n")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Hiển thị", selection: $showErrorsOnly) {
+                Text("Tóm tắt lỗi").tag(true)
+                Text("Toàn bộ log").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+
+            if let toast = copyToast {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(toast).font(.caption)
+                    Spacer()
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.12))
+            }
+
+            if isLoading {
+                ProgressView("Đang tải log build...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = errorMessage {
+                VStack(spacing: 12) {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                    Button("Thử tải lại") {
+                        Task { await loadLog() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(displayedLog.isEmpty ? "Chưa có dữ liệu log." : displayedLog)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Color(.systemBackground))
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    UIPasteboard.general.string = displayedLog
+                    copyToast = showErrorsOnly ? "Đã copy phần log lỗi!" : "Đã copy toàn bộ log!"
+                } label: {
+                    Label(showErrorsOnly ? "Copy phần lỗi" : "Copy toàn bộ", systemImage: "doc.on.doc.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(fullLog.isEmpty)
+
+                if showErrorsOnly {
+                    Button {
+                        UIPasteboard.general.string = fullLog
+                        copyToast = "Đã copy toàn bộ log!"
+                    } label: {
+                        Text("Copy hết")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(fullLog.isEmpty)
+                }
+            }
+            .padding()
+            .background(Color(.secondarySystemBackground))
+        }
+        .navigationTitle(job.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Đóng") { dismiss() }
+            }
+        }
+        .task {
+            await loadLog()
+        }
+    }
+
+    private func loadLog() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            fullLog = try await client.fetchJobLogs(owner: repo.owner.login, repo: repo.name, jobId: job.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+@ViewBuilder
+private func statusIcon(status: String?, conclusion: String?) -> some View {
+    switch (status, conclusion) {
+    case ("completed", "success"):
+        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+    case ("completed", "failure"):
+        Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+    case ("completed", "cancelled"), ("completed", "skipped"):
+        Image(systemName: "slash.circle.fill").foregroundStyle(.gray)
+    default:
+        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
+    }
+}
+
+private func statusLabel(status: String?, conclusion: String?) -> String {
+    if status == "completed" {
+        return conclusion ?? "completed"
+    }
+    return status ?? "queued"
+}
