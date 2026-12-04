@@ -1,0 +1,48 @@
+name: Build GitLite IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Unsigned App
+        run: |
+          xcodebuild \
+            -project GitLite.xcodeproj \
+            -scheme GitLite \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/GitLite.app Payload/
+          zip -r -y GitLite.ipa Payload
+          ls -lh GitLite.ipa
+
+      - name: Upload GitLite IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitLite-IPA
+          path: GitLite.ipa
+          retention-days: 30

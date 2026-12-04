@@ -1,0 +1,92 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var token: String = ""
+    @Published var user: GitHubUser?
+    @Published var repos: [GitHubRepo] = []
+    @Published var pinnedRepoFullNames: Set<String> = []
+    @Published var isLoadingRepos = false
+    @Published var isAuthenticating = false
+    @Published var errorMessage: String?
+
+    private let pinnedKey = "gitlite_pinned_repos"
+
+    init() {
+        if let savedPinned = UserDefaults.standard.stringArray(forKey: pinnedKey) {
+            pinnedRepoFullNames = Set(savedPinned)
+        }
+        if let savedToken = KeychainHelper.loadToken(), !savedToken.isEmpty {
+            self.token = savedToken
+            Task {
+                await authenticate(with: savedToken, saveToKeychain: false)
+            }
+        }
+    }
+
+    var isSignedIn: Bool {
+        user != nil && !token.isEmpty
+    }
+
+    var apiClient: GitHubAPIClient? {
+        guard !token.isEmpty else { return nil }
+        return GitHubAPIClient(token: token)
+    }
+
+    func authenticate(with rawToken: String, saveToKeychain: Bool = true) async {
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "Vui lòng nhập GitHub Personal Access Token."
+            return
+        }
+
+        isAuthenticating = true
+        errorMessage = nil
+        defer { isAuthenticating = false }
+
+        do {
+            let client = GitHubAPIClient(token: trimmed)
+            let fetchedUser = try await client.fetchUser()
+            self.token = trimmed
+            self.user = fetchedUser
+            if saveToKeychain {
+                _ = KeychainHelper.saveToken(trimmed)
+            }
+            await refreshRepos()
+        } catch {
+            self.user = nil
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshRepos() async {
+        guard let client = apiClient else { return }
+        isLoadingRepos = true
+        errorMessage = nil
+        defer { isLoadingRepos = false }
+
+        do {
+            self.repos = try await client.fetchRepos()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func togglePin(for repo: GitHubRepo) {
+        if pinnedRepoFullNames.contains(repo.fullName) {
+            pinnedRepoFullNames.remove(repo.fullName)
+        } else {
+            pinnedRepoFullNames.insert(repo.fullName)
+        }
+        UserDefaults.standard.set(Array(pinnedRepoFullNames), forKey: pinnedKey)
+    }
+
+    func signOut() {
+        KeychainHelper.deleteToken()
+        token = ""
+        user = nil
+        repos = []
+        errorMessage = nil
+    }
+}
