@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -37,12 +40,25 @@ jobs:
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/GitLite.app Payload/
+          ls -la Payload/GitLite.app
           zip -r -y GitLite.ipa Payload
           ls -lh GitLite.ipa
 
-      - name: Upload GitLite IPA
+      - name: Upload GitLite IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GitLite-IPA
           path: GitLite.ipa
           retention-days: 30
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          TITLE="GitLite v1.0.${{ github.run_number }}"
+          NOTES="Build tự động từ commit ${{ github.sha }}"
+          gh release create "$TAG" GitLite.ipa \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            --latest

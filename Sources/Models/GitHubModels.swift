@@ -106,6 +106,46 @@ struct WorkflowRun: Codable, Identifiable {
     }
 }
 
+struct GitHubRelease: Codable, Identifiable {
+    let id: Int
+    let tagName: String
+    let name: String?
+    let body: String?
+    let publishedAt: String?
+    let htmlUrl: String
+    let assets: [GitHubReleaseAsset]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case tagName = "tag_name"
+        case name
+        case body
+        case publishedAt = "published_at"
+        case htmlUrl = "html_url"
+        case assets
+    }
+}
+
+struct GitHubReleaseAsset: Codable, Identifiable {
+    let id: Int
+    let name: String
+    let size: Int64
+    let url: String
+    let browserDownloadUrl: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case size
+        case url
+        case browserDownloadUrl = "browser_download_url"
+    }
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+}
+
 struct StagedFile: Identifiable, Hashable {
     let id = UUID()
     var relativePath: String

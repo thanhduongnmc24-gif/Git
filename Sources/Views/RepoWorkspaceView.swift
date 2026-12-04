@@ -14,6 +14,21 @@ private enum ActiveDocumentPicker: Identifiable {
     }
 }
 
+private struct ShareFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 private struct DocumentPickerSheet: UIViewControllerRepresentable {
     let contentTypes: [UTType]
     let allowsMultipleSelection: Bool
@@ -43,7 +58,6 @@ private struct DocumentPickerSheet: UIViewControllerRepresentable {
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            // Copy ngay sang thư mục tạm riêng để tránh iOS xóa file tạm sau khi đóng picker
             let fm = FileManager.default
             let stagingDir = fm.temporaryDirectory.appendingPathComponent("GitLitePick_\(UUID().uuidString)")
             try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
@@ -74,16 +88,24 @@ struct RepoWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Chế độ", selection: $selectedTab) {
-                Text("Commit & Push").tag(0)
-                Text("GitHub Actions").tag(1)
+                Text("Push").tag(0)
+                Text("Releases").tag(1)
+                Text("Actions").tag(2)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal)
             .padding(.vertical, 8)
 
-            if selectedTab == 0 {
-                PushView(repo: repo, onOpenActions: { selectedTab = 1 })
-            } else {
+            switch selectedTab {
+            case 0:
+                PushView(
+                    repo: repo,
+                    onOpenReleases: { selectedTab = 1 },
+                    onOpenActions: { selectedTab = 2 }
+                )
+            case 1:
+                ReleasesView(repo: repo)
+            default:
                 ActionsView(repo: repo)
             }
         }
@@ -95,6 +117,7 @@ struct RepoWorkspaceView: View {
 struct PushView: View {
     @EnvironmentObject var appState: AppState
     let repo: GitHubRepo
+    let onOpenReleases: () -> Void
     let onOpenActions: () -> Void
 
     @State private var branches: [GitHubBranch] = []
@@ -256,8 +279,13 @@ struct PushView: View {
                             .foregroundStyle(.green)
                             .font(.subheadline.weight(.semibold))
 
-                        Button("Xem tiến độ GitHub Actions →") {
-                            onOpenActions()
+                        HStack(spacing: 16) {
+                            Button("Xem Actions →") {
+                                onOpenActions()
+                            }
+                            Button("Mở Releases →") {
+                                onOpenReleases()
+                            }
                         }
                         .font(.subheadline)
                     }
@@ -437,6 +465,158 @@ struct PushView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+struct ReleasesView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+
+    @State private var releases: [GitHubRelease] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    @State private var downloadingAssetId: Int?
+    @State private var downloadProgress: Double = 0
+    @State private var shareFileItem: ShareFileItem?
+
+    var body: some View {
+        List {
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if isLoading && releases.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView("Đang tải danh sách Releases...")
+                    Spacer()
+                }
+                .padding(.vertical, 24)
+            } else if releases.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Chưa có Release nào.")
+                        .font(.headline)
+                    Text("Khi workflow build xong và xuất bản Release, file .ipa sẽ hiện tại đây để anh hai tải thẳng về máy hoặc mở bằng ESign.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+            } else {
+                ForEach(releases) { release in
+                    Section {
+                        if release.assets.isEmpty {
+                            Text("Không có file đính kèm trong bản phát hành này.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(release.assets) { asset in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "app.badge.fill" : "doc.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(asset.name.lowercased().hasSuffix(".ipa") ? .blue : .secondary)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(asset.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(2)
+                                            Text(asset.formattedSize)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+
+                                        Spacer()
+
+                                        Button {
+                                            Task { await download(asset: asset) }
+                                        } label: {
+                                            if downloadingAssetId == asset.id {
+                                                ProgressView()
+                                            } else {
+                                                Label("Tải", systemImage: "arrow.down.circle.fill")
+                                                    .font(.subheadline.weight(.semibold))
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(downloadingAssetId != nil)
+                                    }
+
+                                    if downloadingAssetId == asset.id {
+                                        ProgressView(value: downloadProgress)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(release.name?.isEmpty == false ? (release.name ?? release.tagName) : release.tagName)
+                            Spacer()
+                            if let dateStr = release.publishedAt {
+                                Text(formatISO(dateStr))
+                                    .font(.caption2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .refreshable {
+            await loadReleases()
+        }
+        .task {
+            await loadReleases()
+        }
+        .sheet(item: $shareFileItem) { item in
+            ShareSheet(items: [item.url])
+        }
+    }
+
+    private func loadReleases() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            releases = try await client.fetchReleases(owner: repo.owner.login, repo: repo.name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func download(asset: GitHubReleaseAsset) async {
+        guard let client = appState.apiClient else { return }
+        downloadingAssetId = asset.id
+        downloadProgress = 0
+        errorMessage = nil
+        defer { downloadingAssetId = nil }
+
+        do {
+            let localURL = try await client.downloadReleaseAsset(asset: asset) { ratio in
+                Task { @MainActor in
+                    self.downloadProgress = ratio
+                }
+            }
+            shareFileItem = ShareFileItem(url: localURL)
+        } catch {
+            errorMessage = "Lỗi tải \(asset.name): \(error.localizedDescription)"
+        }
+    }
+
+    private func formatISO(_ iso: String) -> String {
+        let parser = ISO8601DateFormatter()
+        guard let date = parser.date(from: iso) else { return "" }
+        let rel = RelativeDateTimeFormatter()
+        rel.locale = Locale(identifier: "vi_VN")
+        rel.unitsStyle = .short
+        return rel.localizedString(for: date, relativeTo: Date())
     }
 }
 

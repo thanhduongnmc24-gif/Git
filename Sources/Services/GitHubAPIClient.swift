@@ -29,6 +29,98 @@ private struct GitHubErrorPayload: Codable {
     let message: String?
 }
 
+private final class AssetDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    private let destinationURL: URL
+    private let onProgress: @Sendable (Double) -> Void
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var finished = false
+
+    init(
+        destinationURL: URL,
+        onProgress: @escaping @Sendable (Double) -> Void,
+        continuation: CheckedContinuation<URL, Error>
+    ) {
+        self.destinationURL = destinationURL
+        self.onProgress = onProgress
+        self.continuation = continuation
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if request.url?.host != "api.github.com" {
+            redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(redirected)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        if totalBytesExpectedToWrite > 0 {
+            let ratio = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+            onProgress(min(max(ratio, 0), 1))
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        guard !finished else { return }
+        finished = true
+        defer { session.finishTasksAndInvalidate() }
+
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            continuation?.resume(throwing: GitHubAPIError.httpError(
+                statusCode: http.statusCode,
+                message: "Không tải được file (mã \(http.statusCode))."
+            ))
+            continuation = nil
+            return
+        }
+
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: destinationURL.path) {
+                try fm.removeItem(at: destinationURL)
+            }
+            try fm.moveItem(at: location, to: destinationURL)
+            continuation?.resume(returning: destinationURL)
+        } catch {
+            continuation?.resume(throwing: error)
+        }
+        continuation = nil
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        guard !finished else { return }
+        finished = true
+        defer { session.finishTasksAndInvalidate() }
+
+        if let error = error {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume(throwing: GitHubAPIError.httpError(statusCode: 0, message: "Tải file bị gián đoạn."))
+        }
+        continuation = nil
+    }
+}
+
 final class GitHubAPIClient {
     private let token: String
     private let baseURL = "https://api.github.com"
@@ -38,7 +130,7 @@ final class GitHubAPIClient {
         self.token = token
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 180
+        config.timeoutIntervalForResource = 300
         self.session = URLSession(configuration: config)
     }
 
@@ -96,6 +188,45 @@ final class GitHubAPIClient {
         let req = try makeRequest(path: "/repos/\(owner)/\(repo)/actions/runs?per_page=15")
         let res = try await perform(req, as: WorkflowRunsResponse.self)
         return res.workflowRuns
+    }
+
+    func fetchReleases(owner: String, repo: String) async throws -> [GitHubRelease] {
+        let req = try makeRequest(path: "/repos/\(owner)/\(repo)/releases?per_page=20")
+        return try await perform(req, as: [GitHubRelease].self)
+    }
+
+    /// Tải trực tiếp file đính kèm trong Release (hỗ trợ cả Repo Private & Public)
+    func downloadReleaseAsset(
+        asset: GitHubReleaseAsset,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        guard let url = URL(string: asset.url) else {
+            throw GitHubAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("GitLite-iOS", forHTTPHeaderField: "User-Agent")
+
+        let downloadDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GitLiteDownloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloadDir, withIntermediateDirectories: true)
+        let destURL = downloadDir.appendingPathComponent(asset.name)
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = AssetDownloadDelegate(
+                destinationURL: destURL,
+                onProgress: progress,
+                continuation: continuation
+            )
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForResource = 300
+            let downloadSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            let task = downloadSession.downloadTask(with: request)
+            task.resume()
+        }
     }
 
     /// Đẩy toàn bộ danh sách file vào 1 commit duy nhất bằng GitHub Git Data API
