@@ -1,5 +1,69 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
+
+private enum ActiveDocumentPicker: Identifiable {
+    case zip
+    case files
+
+    var id: Int {
+        switch self {
+        case .zip: return 1
+        case .files: return 2
+        }
+    }
+}
+
+private struct DocumentPickerSheet: UIViewControllerRepresentable {
+    let contentTypes: [UTType]
+    let allowsMultipleSelection: Bool
+    let onPick: ([URL]) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
+        picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping ([URL]) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            // Copy ngay sang thư mục tạm riêng để tránh iOS xóa file tạm sau khi đóng picker
+            let fm = FileManager.default
+            let stagingDir = fm.temporaryDirectory.appendingPathComponent("GitLitePick_\(UUID().uuidString)")
+            try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+            var copiedURLs: [URL] = []
+            for url in urls {
+                let dest = stagingDir.appendingPathComponent(url.lastPathComponent)
+                try? fm.removeItem(at: dest)
+                if (try? fm.copyItem(at: url, to: dest)) != nil {
+                    copiedURLs.append(dest)
+                }
+            }
+            onPick(copiedURLs)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
 
 struct RepoWorkspaceView: View {
     @EnvironmentObject var appState: AppState
@@ -40,8 +104,8 @@ struct PushView: View {
     @State private var stripZipRootFolder: Bool = false
     @State private var commitMessage: String = ""
 
-    @State private var showZipImporter = false
-    @State private var showFileImporter = false
+    @State private var activePicker: ActiveDocumentPicker?
+    @State private var isImporting = false
     @State private var editingFileIndex: Int?
     @State private var editingPathText: String = ""
 
@@ -79,15 +143,26 @@ struct PushView: View {
 
             Section {
                 Button {
-                    showZipImporter = true
+                    activePicker = .zip
                 } label: {
                     Label("Chọn file .zip (tự giải nén)", systemImage: "doc.zipper")
                 }
+                .disabled(isImporting || isPushing)
 
                 Button {
-                    showFileImporter = true
+                    activePicker = .files
                 } label: {
                     Label("Chọn file lẻ (nhiều file)", systemImage: "doc.badge.plus")
+                }
+                .disabled(isImporting || isPushing)
+
+                if isImporting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Đang đọc & giải nén file...")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } header: {
                 Text("Chọn file để đẩy lên")
@@ -163,7 +238,7 @@ struct PushView: View {
                         Spacer()
                     }
                 }
-                .disabled(isPushing || stagedFiles.isEmpty)
+                .disabled(isPushing || isImporting || stagedFiles.isEmpty)
             }
 
             if let error = errorMessage {
@@ -193,19 +268,35 @@ struct PushView: View {
             selectedBranch = repo.defaultBranch
             await loadBranches()
         }
-        .fileImporter(
-            isPresented: $showZipImporter,
-            allowedContentTypes: [.zip],
-            allowsMultipleSelection: false
-        ) { result in
-            handleZipImport(result)
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            handleSingleFilesImport(result)
+        .sheet(item: $activePicker) { picker in
+            switch picker {
+            case .zip:
+                DocumentPickerSheet(
+                    contentTypes: [.zip, .archive],
+                    allowsMultipleSelection: false,
+                    onPick: { urls in
+                        activePicker = nil
+                        handlePickedZip(urls)
+                    },
+                    onCancel: {
+                        activePicker = nil
+                    }
+                )
+                .ignoresSafeArea()
+            case .files:
+                DocumentPickerSheet(
+                    contentTypes: [.item],
+                    allowsMultipleSelection: true,
+                    onPick: { urls in
+                        activePicker = nil
+                        handlePickedFiles(urls)
+                    },
+                    onCancel: {
+                        activePicker = nil
+                    }
+                )
+                .ignoresSafeArea()
+            }
         }
         .alert("Sửa đường dẫn trên Repo", isPresented: Binding(
             get: { editingFileIndex != nil },
@@ -245,45 +336,58 @@ struct PushView: View {
         }
     }
 
-    private func handleZipImport(_ result: Result<[URL], Error>) {
+    private func handlePickedZip(_ urls: [URL]) {
+        guard let zipURL = urls.first else { return }
         errorMessage = nil
         lastCommitSHA = nil
-        switch result {
-        case .success(let urls):
-            guard let zipURL = urls.first else { return }
-            let didStart = zipURL.startAccessingSecurityScopedResource()
-            defer { if didStart { zipURL.stopAccessingSecurityScopedResource() } }
+        isImporting = true
+        let stripRoot = stripZipRootFolder
 
+        Task.detached(priority: .userInitiated) {
+            defer {
+                try? FileManager.default.removeItem(at: zipURL.deletingLastPathComponent())
+            }
             do {
                 let extracted = try ZipExtractor.extractFiles(
                     from: zipURL,
-                    stripSingleRootFolder: stripZipRootFolder
+                    stripSingleRootFolder: stripRoot
                 )
-                mergeStagedFiles(extracted)
+                await MainActor.run {
+                    self.mergeStagedFiles(extracted)
+                    self.isImporting = false
+                }
             } catch {
-                errorMessage = "Lỗi giải nén ZIP: \(error.localizedDescription)"
+                await MainActor.run {
+                    self.errorMessage = "Lỗi giải nén ZIP: \(error.localizedDescription)"
+                    self.isImporting = false
+                }
             }
-        case .failure(let error):
-            errorMessage = error.localizedDescription
         }
     }
 
-    private func handleSingleFilesImport(_ result: Result<[URL], Error>) {
+    private func handlePickedFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         errorMessage = nil
         lastCommitSHA = nil
-        switch result {
-        case .success(let urls):
+        isImporting = true
+
+        Task.detached(priority: .userInitiated) {
+            defer {
+                if let parent = urls.first?.deletingLastPathComponent() {
+                    try? FileManager.default.removeItem(at: parent)
+                }
+            }
             var newFiles: [StagedFile] = []
             for url in urls {
-                let didStart = url.startAccessingSecurityScopedResource()
-                defer { if didStart { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) {
                     newFiles.append(StagedFile(relativePath: url.lastPathComponent, data: data))
                 }
             }
-            mergeStagedFiles(newFiles)
-        case .failure(let error):
-            errorMessage = error.localizedDescription
+            let resultFiles = newFiles
+            await MainActor.run {
+                self.mergeStagedFiles(resultFiles)
+                self.isImporting = false
+            }
         }
     }
 
