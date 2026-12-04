@@ -5,6 +5,7 @@ enum GitHubAPIError: LocalizedError {
     case httpError(statusCode: Int, message: String)
     case emptyRepository
     case emptyFiles
+    case binaryOrUnsupportedFile
 
     var errorDescription: String? {
         switch self {
@@ -15,12 +16,16 @@ enum GitHubAPIError: LocalizedError {
                 return "Token không hợp lệ hoặc đã hết hạn (401)."
             } else if code == 403 {
                 return "Token thiếu quyền truy cập (403). Hãy kiểm tra quyền Contents: Read & write."
+            } else if code == 409 {
+                return "Xung đột phiên bản (409). File đã bị thay đổi trên GitHub, hãy tải lại."
             }
             return "Lỗi GitHub (\(code)): \(message)"
         case .emptyRepository:
             return "Repo chưa có commit nào trên nhánh này. Hãy tạo file README trên GitHub trước rồi push."
         case .emptyFiles:
             return "Chưa có file nào được chọn để đẩy lên."
+        case .binaryOrUnsupportedFile:
+            return "File này là định dạng nhị phân (ảnh, âm thanh, ipa...) hoặc quá lớn (> 1 MB), không thể mở bằng trình sửa văn bản."
         }
     }
 }
@@ -134,6 +139,12 @@ final class GitHubAPIClient {
         self.session = URLSession(configuration: config)
     }
 
+    private func encodeRepoPath(_ path: String) -> String {
+        path.split(separator: "/")
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .joined(separator: "/")
+    }
+
     private func makeRequest(
         path: String,
         method: String = "GET",
@@ -193,6 +204,94 @@ final class GitHubAPIClient {
     func fetchReleases(owner: String, repo: String) async throws -> [GitHubRelease] {
         let req = try makeRequest(path: "/repos/\(owner)/\(repo)/releases?per_page=20")
         return try await perform(req, as: [GitHubRelease].self)
+    }
+
+    // MARK: - File Browser & Editor API
+
+    func fetchDirectoryContents(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String
+    ) async throws -> [GitHubContentItem] {
+        let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encodedRef = branch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? branch
+        let endpoint = cleanPath.isEmpty
+            ? "/repos/\(owner)/\(repo)/contents?ref=\(encodedRef)"
+            : "/repos/\(owner)/\(repo)/contents/\(encodeRepoPath(cleanPath))?ref=\(encodedRef)"
+
+        let req = try makeRequest(path: endpoint)
+        let items = try await perform(req, as: [GitHubContentItem].self)
+        return items.sorted { a, b in
+            if a.isDirectory != b.isDirectory { return a.isDirectory }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    func fetchFileText(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String
+    ) async throws -> (text: String, sha: String) {
+        let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encodedRef = branch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? branch
+        let endpoint = "/repos/\(owner)/\(repo)/contents/\(encodeRepoPath(cleanPath))?ref=\(encodedRef)"
+
+        let req = try makeRequest(path: endpoint)
+        let item = try await perform(req, as: GitHubContentItem.self)
+
+        guard let base64 = item.content,
+              let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+              let text = String(data: data, encoding: .utf8) else {
+            throw GitHubAPIError.binaryOrUnsupportedFile
+        }
+        return (text, item.sha)
+    }
+
+    func saveFileText(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String,
+        text: String,
+        sha: String?,
+        commitMessage: String
+    ) async throws -> GitHubContentUpdateResponse {
+        let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let endpoint = "/repos/\(owner)/\(repo)/contents/\(encodeRepoPath(cleanPath))"
+        let encodedContent = Data(text.utf8).base64EncodedString()
+
+        var body: [String: Any] = [
+            "message": commitMessage,
+            "content": encodedContent,
+            "branch": branch
+        ]
+        if let sha = sha, !sha.isEmpty {
+            body["sha"] = sha
+        }
+
+        let req = try makeRequest(path: endpoint, method: "PUT", body: body)
+        return try await perform(req, as: GitHubContentUpdateResponse.self)
+    }
+
+    func deleteFile(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String,
+        sha: String,
+        commitMessage: String
+    ) async throws {
+        let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let endpoint = "/repos/\(owner)/\(repo)/contents/\(encodeRepoPath(cleanPath))"
+        let body: [String: Any] = [
+            "message": commitMessage,
+            "sha": sha,
+            "branch": branch
+        ]
+        let req = try makeRequest(path: endpoint, method: "DELETE", body: body)
+        _ = try await perform(req, as: GitHubContentUpdateResponse.self)
     }
 
     /// Tải trực tiếp file đính kèm trong Release (hỗ trợ cả Repo Private & Public)

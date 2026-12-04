@@ -89,8 +89,9 @@ struct RepoWorkspaceView: View {
         VStack(spacing: 0) {
             Picker("Chế độ", selection: $selectedTab) {
                 Text("Push").tag(0)
-                Text("Releases").tag(1)
-                Text("Actions").tag(2)
+                Text("Files").tag(1)
+                Text("Releases").tag(2)
+                Text("Actions").tag(3)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal)
@@ -100,10 +101,12 @@ struct RepoWorkspaceView: View {
             case 0:
                 PushView(
                     repo: repo,
-                    onOpenReleases: { selectedTab = 1 },
-                    onOpenActions: { selectedTab = 2 }
+                    onOpenReleases: { selectedTab = 2 },
+                    onOpenActions: { selectedTab = 3 }
                 )
             case 1:
+                FileBrowserView(repo: repo)
+            case 2:
                 ReleasesView(repo: repo)
             default:
                 ActionsView(repo: repo)

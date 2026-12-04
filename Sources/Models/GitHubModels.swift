@@ -146,6 +146,36 @@ struct GitHubReleaseAsset: Codable, Identifiable {
     }
 }
 
+struct GitHubContentItem: Codable, Identifiable, Hashable {
+    let name: String
+    let path: String
+    let sha: String
+    let size: Int?
+    let type: String
+    let content: String?
+    let encoding: String?
+
+    var id: String { path }
+    var isDirectory: Bool { type == "dir" }
+
+    var formattedSize: String {
+        guard let size = size else { return "" }
+        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+}
+
+struct GitHubContentUpdateResponse: Codable {
+    struct ContentRef: Codable {
+        let sha: String
+        let path: String
+    }
+    struct CommitRef: Codable {
+        let sha: String
+    }
+    let content: ContentRef?
+    let commit: CommitRef
+}
+
 struct StagedFile: Identifiable, Hashable {
     let id = UUID()
     var relativePath: String
