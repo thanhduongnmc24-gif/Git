@@ -129,6 +129,7 @@ struct PushView: View {
     @State private var targetPrefix: String = ""
     @State private var stripZipRootFolder: Bool = false
     @State private var commitMessage: String = ""
+    @FocusState private var isTextFieldFocused: Bool
 
     @State private var activePicker: ActiveDocumentPicker?
     @State private var isImporting = false
@@ -163,6 +164,9 @@ struct PushView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.system(.subheadline, design: .monospaced))
+                    .focused($isTextFieldFocused)
+                    .submitLabel(.done)
+                    .onSubmit { isTextFieldFocused = false }
 
                 Toggle("Bỏ thư mục gốc bọc ngoài file ZIP", isOn: $stripZipRootFolder)
             }
@@ -236,6 +240,9 @@ struct PushView: View {
 
             Section("Commit & Push") {
                 TextField("Commit message (mặc định: Update files via GitLite)", text: $commitMessage)
+                    .focused($isTextFieldFocused)
+                    .submitLabel(.done)
+                    .onSubmit { isTextFieldFocused = false }
 
                 if isPushing {
                     VStack(alignment: .leading, spacing: 8) {
@@ -293,6 +300,16 @@ struct PushView: View {
                         .font(.subheadline)
                     }
                 }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Xong") {
+                    isTextFieldFocused = false
+                }
+                .fontWeight(.semibold)
             }
         }
         .task {

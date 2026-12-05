@@ -15,7 +15,10 @@ enum GitHubAPIError: LocalizedError {
             if code == 401 {
                 return "Token không hợp lệ hoặc đã hết hạn (401)."
             } else if code == 403 {
-                return "Token thiếu quyền truy cập (403). Hãy kiểm tra quyền Contents: Read & write."
+                if !message.isEmpty {
+                    return "Lỗi quyền truy cập (403): \(message)"
+                }
+                return "Token thiếu quyền truy cập (403). Hãy kiểm tra quyền của Token."
             } else if code == 409 {
                 return "Xung đột phiên bản (409). File đã bị thay đổi trên GitHub, hãy tải lại."
             }

@@ -8,7 +8,8 @@ struct RepoListView: View {
     @State private var repoToDelete: GitHubRepo?
     @State private var deleteConfirmInput = ""
     @State private var isDeletingRepo = false
-    @State private var statusBanner: String?
+    @State private var toastMessage: String?
+    @State private var toastIsError = false
 
     private var filteredRepos: [GitHubRepo] {
         let base = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -29,24 +30,6 @@ struct RepoListView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let banner = statusBanner {
-                    Section {
-                        HStack {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text(banner)
-                                .font(.footnote)
-                            Spacer()
-                            Button {
-                                statusBanner = nil
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.caption)
-                            }
-                        }
-                    }
-                }
-
                 if let error = appState.errorMessage {
                     Section {
                         Text(error)
@@ -124,32 +107,32 @@ struct RepoListView: View {
                 Button("Hủy", role: .cancel) {}
             }
             .alert(
-                "Xóa vĩnh viễn \(repoToDelete?.name ?? "")?",
+                "Xóa dự án",
                 isPresented: Binding(
                     get: { repoToDelete != nil },
                     set: { if !$0 { repoToDelete = nil; deleteConfirmInput = "" } }
                 )
             ) {
-                TextField("Nhập tên dự án để xác nhận", text: $deleteConfirmInput)
+                TextField("Nhập \"\(repoToDelete?.name ?? "")\"", text: $deleteConfirmInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("Xóa vĩnh viễn", role: .destructive) {
                     guard let target = repoToDelete else { return }
                     let typed = deleteConfirmInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard typed == target.name else {
-                        appState.errorMessage = "Tên nhập vào không khớp với \(target.name), đã hủy thao tác xóa."
-                        repoToDelete = nil
-                        deleteConfirmInput = ""
-                        return
-                    }
                     repoToDelete = nil
                     deleteConfirmInput = ""
+                    guard typed == target.name else {
+                        showToast("Sai tên xác nhận (cần nhập đúng \"\(target.name)\").", isError: true)
+                        return
+                    }
                     Task {
                         isDeletingRepo = true
                         let ok = await appState.deleteRepo(target)
                         isDeletingRepo = false
                         if ok {
-                            statusBanner = "Đã xóa dự án \(target.name)."
+                            showToast("Đã xóa thành công dự án \"\(target.name)\"!", isError: false)
+                        } else {
+                            showToast(appState.errorMessage ?? "Không thể xóa dự án.", isError: true)
                         }
                     }
                 }
@@ -158,7 +141,7 @@ struct RepoListView: View {
                     deleteConfirmInput = ""
                 }
             } message: {
-                Text("Hành động này không thể hoàn tác. Nhập chính xác tên \(repoToDelete?.name ?? "") để xác nhận xóa khỏi GitHub.")
+                Text("Nhập chính xác dòng chữ \"\(repoToDelete?.name ?? "")\" để xóa vĩnh viễn dự án này khỏi GitHub.")
             }
             .overlay {
                 if isDeletingRepo {
@@ -169,6 +152,49 @@ struct RepoListView: View {
                             .background(.regularMaterial)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let msg = toastMessage {
+                    HStack(spacing: 10) {
+                        Image(systemName: toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(.white)
+                        Text(msg)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        Button {
+                            withAnimation { toastMessage = nil }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(toastIsError ? Color.red.opacity(0.92) : Color.green.opacity(0.92))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+    }
+
+    private func showToast(_ message: String, isError: Bool) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            toastIsError = isError
+            toastMessage = message
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            await MainActor.run {
+                if toastMessage == message {
+                    withAnimation { toastMessage = nil }
                 }
             }
         }
