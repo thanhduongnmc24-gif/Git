@@ -211,6 +211,25 @@ final class GitHubAPIClient {
         return try await perform(req, as: [GitHubRepo].self)
     }
 
+    func deleteRepository(owner: String, repo: String) async throws {
+        let req = try makeRequest(path: "/repos/\(owner)/\(repo)", method: "DELETE")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw GitHubAPIError.httpError(statusCode: 0, message: "Phản hồi không hợp lệ.")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 403 {
+                throw GitHubAPIError.httpError(
+                    statusCode: 403,
+                    message: "Token thiếu quyền xóa repo. Hãy bật Administration: Read and write (Fine-grained PAT) hoặc scope delete_repo (Classic PAT)."
+                )
+            }
+            let msg = (try? JSONDecoder().decode(GitHubErrorPayload.self, from: data).message)
+                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw GitHubAPIError.httpError(statusCode: http.statusCode, message: msg)
+        }
+    }
+
     func fetchBranches(owner: String, repo: String) async throws -> [GitHubBranch] {
         let req = try makeRequest(path: "/repos/\(owner)/\(repo)/branches?per_page=100")
         return try await perform(req, as: [GitHubBranch].self)
