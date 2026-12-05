@@ -82,6 +82,22 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(Array(pinnedRepoFullNames), forKey: pinnedKey)
     }
 
+    func deleteRepo(_ repo: GitHubRepo) async -> Bool {
+        guard let client = apiClient else { return false }
+        errorMessage = nil
+        do {
+            try await client.deleteRepository(owner: repo.owner.login, repo: repo.name)
+            repos.removeAll { $0.id == repo.id }
+            if pinnedRepoFullNames.remove(repo.fullName) != nil {
+                UserDefaults.standard.set(Array(pinnedRepoFullNames), forKey: pinnedKey)
+            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     func signOut() {
         KeychainHelper.deleteToken()
         token = ""

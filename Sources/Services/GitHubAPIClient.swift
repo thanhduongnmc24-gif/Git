@@ -126,6 +126,23 @@ private final class AssetDownloadDelegate: NSObject, URLSessionDownloadDelegate 
     }
 }
 
+
+private final class RedirectStrippingDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if request.url?.host != "api.github.com" {
+            redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(redirected)
+    }
+}
+
 final class GitHubAPIClient {
     private let token: String
     private let baseURL = "https://api.github.com"
@@ -136,6 +153,8 @@ final class GitHubAPIClient {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 300
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
         self.session = URLSession(configuration: config)
     }
 
@@ -155,6 +174,8 @@ final class GitHubAPIClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
@@ -190,6 +211,25 @@ final class GitHubAPIClient {
         return try await perform(req, as: [GitHubRepo].self)
     }
 
+    func deleteRepository(owner: String, repo: String) async throws {
+        let req = try makeRequest(path: "/repos/\(owner)/\(repo)", method: "DELETE")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw GitHubAPIError.httpError(statusCode: 0, message: "Phản hồi không hợp lệ.")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 403 {
+                throw GitHubAPIError.httpError(
+                    statusCode: 403,
+                    message: "Token thiếu quyền xóa repo. Hãy bật Administration: Read and write (Fine-grained PAT) hoặc scope delete_repo (Classic PAT)."
+                )
+            }
+            let msg = (try? JSONDecoder().decode(GitHubErrorPayload.self, from: data).message)
+                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw GitHubAPIError.httpError(statusCode: http.statusCode, message: msg)
+        }
+    }
+
     func fetchBranches(owner: String, repo: String) async throws -> [GitHubBranch] {
         let req = try makeRequest(path: "/repos/\(owner)/\(repo)/branches?per_page=100")
         return try await perform(req, as: [GitHubBranch].self)
@@ -199,6 +239,45 @@ final class GitHubAPIClient {
         let req = try makeRequest(path: "/repos/\(owner)/\(repo)/actions/runs?per_page=15")
         let res = try await perform(req, as: WorkflowRunsResponse.self)
         return res.workflowRuns
+    }
+
+    func fetchWorkflowJobs(owner: String, repo: String, runId: Int) async throws -> [WorkflowJob] {
+        let req = try makeRequest(path: "/repos/\(owner)/\(repo)/actions/runs/\(runId)/jobs?per_page=50")
+        let res = try await perform(req, as: WorkflowJobsResponse.self)
+        return res.jobs
+    }
+
+    func fetchJobLogs(owner: String, repo: String, jobId: Int) async throws -> String {
+        guard let url = URL(string: baseURL + "/repos/\(owner)/\(repo)/actions/jobs/\(jobId)/logs") else {
+            throw GitHubAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("GitLite-iOS", forHTTPHeaderField: "User-Agent")
+
+        let config = URLSessionConfiguration.default
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        let delegate = RedirectStrippingDelegate()
+        let logSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { logSession.finishTasksAndInvalidate() }
+
+        let (data, response) = try await logSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GitHubAPIError.httpError(statusCode: 0, message: "Phản hồi log không hợp lệ.")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw GitHubAPIError.httpError(
+                statusCode: http.statusCode,
+                message: "Không thể tải log (mã \(http.statusCode)). Hãy đảm bảo job đã chạy xong và Token có quyền Actions: Read."
+            )
+        }
+        return String(data: data, encoding: .utf8)
+            ?? String(decoding: data, as: UTF8.self)
     }
 
     func fetchReleases(owner: String, repo: String) async throws -> [GitHubRelease] {

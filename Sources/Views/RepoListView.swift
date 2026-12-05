@@ -5,6 +5,11 @@ struct RepoListView: View {
     @State private var searchText = ""
     @State private var showSignOutConfirm = false
 
+    @State private var repoToDelete: GitHubRepo?
+    @State private var deleteConfirmInput = ""
+    @State private var isDeletingRepo = false
+    @State private var statusBanner: String?
+
     private var filteredRepos: [GitHubRepo] {
         let base = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? appState.repos
@@ -24,6 +29,24 @@ struct RepoListView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let banner = statusBanner {
+                    Section {
+                        HStack {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            Text(banner)
+                                .font(.footnote)
+                            Spacer()
+                            Button {
+                                statusBanner = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+
                 if let error = appState.errorMessage {
                     Section {
                         Text(error)
@@ -51,7 +74,7 @@ struct RepoListView: View {
                                     isPinned: appState.pinnedRepoFullNames.contains(repo.fullName)
                                 )
                             }
-                            .swipeActions(edge: .leading) {
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                 Button {
                                     appState.togglePin(for: repo)
                                 } label: {
@@ -62,12 +85,22 @@ struct RepoListView: View {
                                 }
                                 .tint(.orange)
                             }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    deleteConfirmInput = ""
+                                    repoToDelete = repo
+                                } label: {
+                                    Label("Xóa", systemImage: "trash")
+                                }
+                            }
                         }
                     }
                 } header: {
                     if let user = appState.user {
                         Text("Tài khoản: @\(user.login) (\(appState.repos.count) repo)")
                     }
+                } footer: {
+                    Text("Vuốt sang phải để ghim, vuốt sang trái để xóa dự án.")
                 }
             }
             .navigationTitle("GitLite")
@@ -89,6 +122,54 @@ struct RepoListView: View {
                     appState.signOut()
                 }
                 Button("Hủy", role: .cancel) {}
+            }
+            .alert(
+                "Xóa vĩnh viễn \(repoToDelete?.name ?? "")?",
+                isPresented: Binding(
+                    get: { repoToDelete != nil },
+                    set: { if !$0 { repoToDelete = nil; deleteConfirmInput = "" } }
+                )
+            ) {
+                TextField("Nhập tên dự án để xác nhận", text: $deleteConfirmInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Xóa vĩnh viễn", role: .destructive) {
+                    guard let target = repoToDelete else { return }
+                    let typed = deleteConfirmInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard typed == target.name else {
+                        appState.errorMessage = "Tên nhập vào không khớp với \(target.name), đã hủy thao tác xóa."
+                        repoToDelete = nil
+                        deleteConfirmInput = ""
+                        return
+                    }
+                    repoToDelete = nil
+                    deleteConfirmInput = ""
+                    Task {
+                        isDeletingRepo = true
+                        let ok = await appState.deleteRepo(target)
+                        isDeletingRepo = false
+                        if ok {
+                            statusBanner = "Đã xóa dự án \(target.name)."
+                        }
+                    }
+                }
+                Button("Hủy", role: .cancel) {
+                    repoToDelete = nil
+                    deleteConfirmInput = ""
+                }
+            } message: {
+                Text("Hành động này không thể hoàn tác. Nhập chính xác tên \(repoToDelete?.name ?? "") để xác nhận xóa khỏi GitHub.")
+            }
+            .overlay {
+                if isDeletingRepo {
+                    ZStack {
+                        Color.black.opacity(0.25).ignoresSafeArea()
+                        ProgressView("Đang xóa dự án...")
+                            .padding(20)
+                            .background(.regularMaterial)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
             }
         }
     }
