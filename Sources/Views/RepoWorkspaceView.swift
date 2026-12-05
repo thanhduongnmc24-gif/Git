@@ -485,6 +485,22 @@ struct ReleasesView: View {
 
     var body: some View {
         List {
+            Section {
+                Button {
+                    Task { await loadReleases() }
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.clockwise")
+                        Text(isLoading ? "Đang tải mới Releases..." : "Làm mới danh sách Releases ngay")
+                        Spacer()
+                        if isLoading {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isLoading)
+            }
+
             if let error = errorMessage {
                 Section {
                     Text(error)
@@ -633,10 +649,28 @@ struct ActionsView: View {
 
     var body: some View {
         List {
+            Section {
+                Button {
+                    Task { await loadRuns() }
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.clockwise")
+                        Text(isLoading ? "Đang cập nhật..." : "Làm mới tiến độ build")
+                        Spacer()
+                        if isLoading {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isLoading)
+            }
+
             if let error = errorMessage {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
             }
 
             if isLoading && runs.isEmpty {
@@ -651,35 +685,29 @@ struct ActionsView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(runs) { run in
-                    if let url = URL(string: run.htmlUrl) {
-                        Link(destination: url) {
-                            HStack(spacing: 12) {
-                                statusIcon(for: run)
-                                    .font(.title3)
+                    NavigationLink(destination: ActionRunDetailView(repo: repo, run: run)) {
+                        HStack(spacing: 12) {
+                            statusIcon(status: run.status, conclusion: run.conclusion)
+                                .font(.title3)
 
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(run.displayTitle ?? run.name ?? "Workflow")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(run.displayTitle ?? run.name ?? "Workflow")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
 
-                                    HStack(spacing: 8) {
-                                        if let branch = run.headBranch {
-                                            Text(branch)
-                                        }
-                                        Text("•")
-                                        Text(statusLabel(for: run))
+                                HStack(spacing: 8) {
+                                    if let branch = run.headBranch {
+                                        Text(branch)
                                     }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    Text("•")
+                                    Text(statusLabel(status: run.status, conclusion: run.conclusion))
                                 }
-
-                                Spacer()
-                                Image(systemName: "safari")
-                                    .foregroundStyle(.blue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
-                            .padding(.vertical, 2)
                         }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -704,25 +732,295 @@ struct ActionsView: View {
             errorMessage = error.localizedDescription
         }
     }
+}
 
-    @ViewBuilder
-    private func statusIcon(for run: WorkflowRun) -> some View {
-        switch (run.status, run.conclusion) {
-        case ("completed", "success"):
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case ("completed", "failure"):
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-        case ("completed", "cancelled"):
-            Image(systemName: "slash.circle.fill").foregroundStyle(.gray)
-        default:
-            Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
+struct ActionRunDetailView: View {
+    @EnvironmentObject var appState: AppState
+    let repo: GitHubRepo
+    let run: WorkflowRun
+
+    @State private var jobs: [WorkflowJob] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var autoRefresh = true
+    @State private var selectedLogJob: WorkflowJob?
+
+    private var isStillRunning: Bool {
+        if jobs.isEmpty {
+            return run.status != "completed"
+        }
+        return jobs.contains { $0.status != "completed" }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    statusIcon(status: run.status, conclusion: run.conclusion)
+                        .font(.title2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(run.displayTitle ?? run.name ?? "Workflow")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Nhánh: \(run.headBranch ?? repo.defaultBranch)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle("Tự cập nhật mỗi 5 giây khi đang build", isOn: $autoRefresh)
+
+                if let url = URL(string: run.htmlUrl) {
+                    Link(destination: url) {
+                        Label("Mở trên Safari", systemImage: "safari")
+                    }
+                }
+            }
+
+            if let error = errorMessage {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if isLoading && jobs.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView("Đang tải chi tiết các bước build...")
+                    Spacer()
+                }
+                .padding(.vertical, 20)
+            } else {
+                ForEach(jobs) { job in
+                    Section {
+                        if let steps = job.steps, !steps.isEmpty {
+                            ForEach(steps) { step in
+                                HStack(spacing: 10) {
+                                    statusIcon(status: step.status, conclusion: step.conclusion)
+                                        .font(.subheadline)
+                                    Text("\(step.number). \(step.name)")
+                                        .font(.footnote)
+                                        .foregroundStyle(step.conclusion == "failure" ? .red : .primary)
+                                    Spacer()
+                                }
+                            }
+                        }
+
+                        Button {
+                            selectedLogJob = job
+                        } label: {
+                            Label(
+                                job.conclusion == "failure" ? "Xem & Copy Log lỗi" : "Xem & Copy Log build",
+                                systemImage: "doc.text.magnifyingglass"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(job.conclusion == "failure" ? .red : .blue)
+                        }
+                    } header: {
+                        HStack {
+                            Text(job.name)
+                            Spacer()
+                            Text(statusLabel(status: job.status, conclusion: job.conclusion))
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Tiến độ Build")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await loadJobs() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+        }
+        .refreshable {
+            await loadJobs()
+        }
+        .task {
+            await loadJobs()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if autoRefresh && isStillRunning {
+                    await loadJobs()
+                }
+            }
+        }
+        .sheet(item: $selectedLogJob) { job in
+            NavigationStack {
+                JobLogViewerView(repo: repo, job: job)
+            }
         }
     }
 
-    private func statusLabel(for run: WorkflowRun) -> String {
-        if run.status == "completed" {
-            return run.conclusion ?? "completed"
+    private func loadJobs() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            jobs = try await client.fetchWorkflowJobs(owner: repo.owner.login, repo: repo.name, runId: run.id)
+        } catch {
+            errorMessage = error.localizedDescription
         }
-        return run.status ?? "queued"
     }
+}
+
+struct JobLogViewerView: View {
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    let repo: GitHubRepo
+    let job: WorkflowJob
+
+    @State private var fullLog = ""
+    @State private var showErrorsOnly = true
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var copyToast: String?
+
+    private var displayedLog: String {
+        guard !fullLog.isEmpty else { return "" }
+        if !showErrorsOnly {
+            return fullLog
+        }
+        let lines = fullLog.components(separatedBy: .newlines)
+        let errorIndices = lines.indices.filter { idx in
+            let lower = lines[idx].lowercased()
+            return lower.contains("error:") || lower.contains("##[error]") || lower.contains("** build failed **")
+        }
+        if errorIndices.isEmpty {
+            return lines.suffix(120).joined(separator: "\n")
+        }
+        var picked = IndexSet()
+        for idx in errorIndices {
+            let start = max(0, idx - 3)
+            let end = min(lines.count - 1, idx + 8)
+            picked.insert(integersIn: start...end)
+        }
+        return picked.map { lines[$0] }.joined(separator: "\n")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Hiển thị", selection: $showErrorsOnly) {
+                Text("Tóm tắt lỗi").tag(true)
+                Text("Toàn bộ log").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+
+            if let toast = copyToast {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(toast).font(.caption)
+                    Spacer()
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.12))
+            }
+
+            if isLoading {
+                ProgressView("Đang tải log build...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = errorMessage {
+                VStack(spacing: 12) {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                    Button("Thử tải lại") {
+                        Task { await loadLog() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(displayedLog.isEmpty ? "Chưa có dữ liệu log." : displayedLog)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Color(.systemBackground))
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    UIPasteboard.general.string = displayedLog
+                    copyToast = showErrorsOnly ? "Đã copy phần log lỗi!" : "Đã copy toàn bộ log!"
+                } label: {
+                    Label(showErrorsOnly ? "Copy phần lỗi" : "Copy toàn bộ", systemImage: "doc.on.doc.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(fullLog.isEmpty)
+
+                if showErrorsOnly {
+                    Button {
+                        UIPasteboard.general.string = fullLog
+                        copyToast = "Đã copy toàn bộ log!"
+                    } label: {
+                        Text("Copy hết")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(fullLog.isEmpty)
+                }
+            }
+            .padding()
+            .background(Color(.secondarySystemBackground))
+        }
+        .navigationTitle(job.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Đóng") { dismiss() }
+            }
+        }
+        .task {
+            await loadLog()
+        }
+    }
+
+    private func loadLog() async {
+        guard let client = appState.apiClient else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            fullLog = try await client.fetchJobLogs(owner: repo.owner.login, repo: repo.name, jobId: job.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+@ViewBuilder
+private func statusIcon(status: String?, conclusion: String?) -> some View {
+    switch (status, conclusion) {
+    case ("completed", "success"):
+        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+    case ("completed", "failure"):
+        Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+    case ("completed", "cancelled"), ("completed", "skipped"):
+        Image(systemName: "slash.circle.fill").foregroundStyle(.gray)
+    default:
+        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
+    }
+}
+
+private func statusLabel(status: String?, conclusion: String?) -> String {
+    if status == "completed" {
+        return conclusion ?? "completed"
+    }
+    return status ?? "queued"
 }

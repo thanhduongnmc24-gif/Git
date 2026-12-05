@@ -185,3 +185,34 @@ struct StagedFile: Identifiable, Hashable {
         ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
     }
 }
+
+struct WorkflowJobsResponse: Codable {
+    let jobs: [WorkflowJob]
+}
+
+struct WorkflowJob: Codable, Identifiable {
+    let id: Int
+    let name: String
+    let status: String?
+    let conclusion: String?
+    let htmlUrl: String?
+    let steps: [WorkflowStep]?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case status
+        case conclusion
+        case htmlUrl = "html_url"
+        case steps
+    }
+}
+
+struct WorkflowStep: Codable, Identifiable {
+    let name: String
+    let status: String?
+    let conclusion: String?
+    let number: Int
+
+    var id: Int { number }
+}

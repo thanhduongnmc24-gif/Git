@@ -18,6 +18,7 @@ struct FileBrowserView: View {
 
     @State private var fileToDelete: GitHubContentItem?
     @State private var isDeleting = false
+    @State private var statusBanner: String?
 
     private var activeBranch: String {
         selectedBranch.isEmpty ? repo.defaultBranch : selectedBranch
@@ -81,6 +82,25 @@ struct FileBrowserView: View {
             .padding(.horizontal)
             .padding(.vertical, 6)
             .background(Color(.secondarySystemBackground))
+
+            if let banner = statusBanner {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(banner)
+                        .font(.caption)
+                    Spacer()
+                    Button {
+                        statusBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.12))
+            }
 
             List {
                 if let error = errorMessage {
@@ -256,6 +276,7 @@ struct FileBrowserView: View {
             fileToDelete = nil
         }
 
+        statusBanner = nil
         do {
             try await client.deleteFile(
                 owner: repo.owner.login,
@@ -265,6 +286,8 @@ struct FileBrowserView: View {
                 sha: item.sha,
                 commitMessage: "Delete \(item.name) via GitLite"
             )
+            items.removeAll { $0.path == item.path }
+            statusBanner = "Đã xóa \(item.name) và commit thành công."
             await loadContents()
         } catch {
             errorMessage = error.localizedDescription
