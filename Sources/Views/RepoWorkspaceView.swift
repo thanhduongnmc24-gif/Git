@@ -81,6 +81,7 @@ private struct DocumentPickerSheet: UIViewControllerRepresentable {
 
 struct RepoWorkspaceView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var releaseMonitor: ReleaseMonitorService
     let repo: GitHubRepo
 
     @State private var selectedTab = 0
@@ -114,11 +115,51 @@ struct RepoWorkspaceView: View {
         }
         .navigationTitle(repo.name)
         .navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .bottom) {
+            if let alertMsg = releaseMonitor.latestAlertMessage {
+                HStack(spacing: 10) {
+                    Image(systemName: "bell.badge.fill")
+                        .foregroundStyle(.white)
+                    Text(alertMsg)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Button("Mở") {
+                        selectedTab = 2
+                        withAnimation { releaseMonitor.latestAlertMessage = nil }
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.white)
+                    .foregroundStyle(.blue)
+                    .clipShape(Capsule())
+
+                    Button {
+                        withAnimation { releaseMonitor.latestAlertMessage = nil }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color.blue.opacity(0.95))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
     }
 }
 
 struct PushView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var releaseMonitor: ReleaseMonitorService
     let repo: GitHubRepo
     let onOpenReleases: () -> Void
     let onOpenActions: () -> Void
@@ -482,6 +523,7 @@ struct PushView: View {
             lastCommitSHA = sha
             stagedFiles.removeAll()
             commitMessage = ""
+            releaseMonitor.startWatching(repo: repo, client: client)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -490,6 +532,7 @@ struct PushView: View {
 
 struct ReleasesView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var releaseMonitor: ReleaseMonitorService
     let repo: GitHubRepo
 
     @State private var releases: [GitHubRelease] = []
@@ -516,6 +559,26 @@ struct ReleasesView: View {
                     }
                 }
                 .disabled(isLoading)
+
+                Button {
+                    if releaseMonitor.isWatching(repo) {
+                        releaseMonitor.stopWatching(repo: repo)
+                    } else if let client = appState.apiClient {
+                        releaseMonitor.startWatching(repo: repo, client: client)
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: releaseMonitor.isWatching(repo) ? "bell.badge.fill" : "bell")
+                            .foregroundStyle(releaseMonitor.isWatching(repo) ? .orange : .blue)
+                        Text(releaseMonitor.isWatching(repo)
+                             ? "Đang canh Release mới (bấm để tắt)"
+                             : "Bật thông báo khi có Release mới")
+                        Spacer()
+                        if releaseMonitor.isWatching(repo) {
+                            ProgressView()
+                        }
+                    }
+                }
             }
 
             if let error = errorMessage {
