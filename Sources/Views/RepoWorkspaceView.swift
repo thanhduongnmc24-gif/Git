@@ -571,7 +571,7 @@ struct ReleasesView: View {
                         Image(systemName: releaseMonitor.isWatching(repo) ? "bell.badge.fill" : "bell")
                             .foregroundStyle(releaseMonitor.isWatching(repo) ? .orange : .blue)
                         Text(releaseMonitor.isWatching(repo)
-                             ? "Đang canh Release mới (bấm để tắt)"
+                             ? "Đang canh ngầm tối đa 15 phút (bấm để tắt)"
                              : "Bật thông báo khi có Release mới")
                         Spacer()
                         if releaseMonitor.isWatching(repo) {

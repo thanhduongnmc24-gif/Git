@@ -1,6 +1,74 @@
+import AVFoundation
 import Foundation
 import UIKit
 import UserNotifications
+
+/// Giữ app sống ngầm tối đa 15 phút bằng luồng âm thanh tĩnh (0 dB, mixWithOthers không làm ngắt nhạc/video khác)
+private final class SilentBackgroundKeeper {
+    private var player: AVAudioPlayer?
+
+    func start() {
+        if player?.isPlaying == true { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+
+            let wavData = Self.makeSilentWavData(durationSeconds: 1, sampleRate: 8000)
+            let audioPlayer = try AVAudioPlayer(data: wavData)
+            audioPlayer.numberOfLoops = -1
+            audioPlayer.volume = 0.0
+            audioPlayer.prepareToPlay()
+            audioPlayer.play()
+            self.player = audioPlayer
+        } catch {
+            // Fallback: tiếp tục dựa vào beginBackgroundTask nếu không mở được audio session
+        }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private static func makeSilentWavData(durationSeconds: Int, sampleRate: UInt32) -> Data {
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate: UInt32 = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = numChannels * (bitsPerSample / 8)
+        let dataSize: UInt32 = byteRate * UInt32(durationSeconds)
+        let chunkSize: UInt32 = 36 + dataSize
+
+        var data = Data()
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        var cs = chunkSize.littleEndian
+        data.append(Data(bytes: &cs, count: 4))
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        var subchunk1Size: UInt32 = UInt32(16).littleEndian
+        data.append(Data(bytes: &subchunk1Size, count: 4))
+        var audioFormat: UInt16 = UInt16(1).littleEndian // PCM
+        data.append(Data(bytes: &audioFormat, count: 2))
+        var ch = numChannels.littleEndian
+        data.append(Data(bytes: &ch, count: 2))
+        var sr = sampleRate.littleEndian
+        data.append(Data(bytes: &sr, count: 4))
+        var br = byteRate.littleEndian
+        data.append(Data(bytes: &br, count: 4))
+        var ba = blockAlign.littleEndian
+        data.append(Data(bytes: &ba, count: 2))
+        var bps = bitsPerSample.littleEndian
+        data.append(Data(bytes: &bps, count: 2))
+
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        var ds = dataSize.littleEndian
+        data.append(Data(bytes: &ds, count: 4))
+        data.append(Data(count: Int(dataSize))) // toàn bộ byte 0 = im lặng tuyệt đối
+        return data
+    }
+}
 
 @MainActor
 final class ReleaseMonitorService: NSObject, ObservableObject {
@@ -11,6 +79,7 @@ final class ReleaseMonitorService: NSObject, ObservableObject {
     private var baselineReleaseIds: [String: Int] = [:]
     private var watchedReposMap: [String: GitHubRepo] = [:]
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private let bgKeeper = SilentBackgroundKeeper()
 
     private let seenKeyPrefix = "gitlite_last_release_id_"
 
@@ -35,6 +104,7 @@ final class ReleaseMonitorService: NSObject, ObservableObject {
 
         pollingTasks[key]?.cancel()
         beginBackgroundGraceIfNeeded()
+        bgKeeper.start()
 
         pollingTasks[key] = Task { [weak self] in
             guard let self else { return }
@@ -50,8 +120,8 @@ final class ReleaseMonitorService: NSObject, ObservableObject {
                 }
             }
 
-            // Canh liên tục mỗi 10 giây trong tối đa 10 phút (60 lần)
-            for _ in 0..<60 {
+            // Canh ngầm mỗi 10 giây trong tối đa 15 phút (90 lần) rồi tự tắt để tiết kiệm pin
+            for _ in 0..<90 {
                 if Task.isCancelled { return }
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 if Task.isCancelled { return }
@@ -75,6 +145,7 @@ final class ReleaseMonitorService: NSObject, ObservableObject {
         watchedReposMap[key] = nil
         baselineReleaseIds[key] = nil
         if watchedRepoFullNames.isEmpty {
+            bgKeeper.stop()
             endBackgroundGrace()
         }
     }
