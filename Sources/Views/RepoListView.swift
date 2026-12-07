@@ -4,10 +4,14 @@ struct RepoListView: View {
     @EnvironmentObject var appState: AppState
     @State private var searchText = ""
     @State private var showSignOutConfirm = false
+    @State private var showCreateRepoSheet = false
 
     @State private var repoToDelete: GitHubRepo?
     @State private var deleteConfirmInput = ""
-    @State private var isDeletingRepo = false
+    @State private var repoToToggleVisibility: GitHubRepo?
+    @State private var isProcessingAction = false
+    @State private var processingText = ""
+
     @State private var toastMessage: String?
     @State private var toastIsError = false
 
@@ -103,6 +107,16 @@ struct RepoListView: View {
                                 } label: {
                                     Label("Xóa", systemImage: "trash")
                                 }
+
+                                Button {
+                                    repoToToggleVisibility = repo
+                                } label: {
+                                    Label(
+                                        repo.isPrivate ? "Public" : "Private",
+                                        systemImage: repo.isPrivate ? "lock.open.fill" : "lock.fill"
+                                    )
+                                }
+                                .tint(repo.isPrivate ? .green : .indigo)
                             }
                         }
                     }
@@ -111,7 +125,7 @@ struct RepoListView: View {
                         Text("Tài khoản: @\(user.login) (\(appState.repos.count) repo)")
                     }
                 } footer: {
-                    Text("Vuốt sang phải để ghim, vuốt sang trái để xóa dự án.")
+                    Text("Vuốt phải để ghim, vuốt trái để đổi Public/Private hoặc xóa dự án.")
                 }
             }
             .navigationTitle("GitLite")
@@ -120,7 +134,14 @@ struct RepoListView: View {
                 await appState.refreshRepos()
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showCreateRepoSheet = true
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title3)
+                    }
+
                     Button(role: .destructive) {
                         showSignOutConfirm = true
                     } label: {
@@ -128,11 +149,45 @@ struct RepoListView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showCreateRepoSheet) {
+                CreateRepoSheet { created in
+                    showToast("Đã tạo dự án \"\(created.name)\" (\(created.isPrivate ? "Private" : "Public"))!", isError: false)
+                }
+            }
             .confirmationDialog("Đăng xuất khỏi GitLite?", isPresented: $showSignOutConfirm) {
                 Button("Đăng xuất & Xóa Token", role: .destructive) {
                     appState.signOut()
                 }
                 Button("Hủy", role: .cancel) {}
+            }
+            .confirmationDialog(
+                "Đổi quyền riêng tư cho \(repoToToggleVisibility?.name ?? "")?",
+                isPresented: Binding(
+                    get: { repoToToggleVisibility != nil },
+                    set: { if !$0 { repoToToggleVisibility = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = repoToToggleVisibility {
+                    let nextPrivate = !target.isPrivate
+                    Button(nextPrivate ? "Chuyển sang Private (Riêng tư)" : "Chuyển sang Public (Công khai)") {
+                        repoToToggleVisibility = nil
+                        Task {
+                            processingText = "Đang cập nhật quyền riêng tư..."
+                            isProcessingAction = true
+                            let ok = await appState.updateVisibility(for: target, toPrivate: nextPrivate)
+                            isProcessingAction = false
+                            if ok {
+                                showToast("Đã chuyển \"\(target.name)\" sang \(nextPrivate ? "Private" : "Public")!", isError: false)
+                            } else {
+                                showToast(appState.errorMessage ?? "Không thể đổi quyền riêng tư.", isError: true)
+                            }
+                        }
+                    }
+                }
+                Button("Hủy", role: .cancel) {
+                    repoToToggleVisibility = nil
+                }
             }
             .alert(
                 "Xóa dự án",
@@ -154,9 +209,10 @@ struct RepoListView: View {
                         return
                     }
                     Task {
-                        isDeletingRepo = true
+                        processingText = "Đang xóa dự án..."
+                        isProcessingAction = true
                         let ok = await appState.deleteRepo(target)
-                        isDeletingRepo = false
+                        isProcessingAction = false
                         if ok {
                             showToast("Đã xóa thành công dự án \"\(target.name)\"!", isError: false)
                         } else {
@@ -172,10 +228,10 @@ struct RepoListView: View {
                 Text("Nhập chính xác dòng chữ \"\(repoToDelete?.name ?? "")\" để xóa vĩnh viễn dự án này khỏi GitHub.")
             }
             .overlay {
-                if isDeletingRepo {
+                if isProcessingAction {
                     ZStack {
                         Color.black.opacity(0.25).ignoresSafeArea()
-                        ProgressView("Đang xóa dự án...")
+                        ProgressView(processingText.isEmpty ? "Đang xử lý..." : processingText)
                             .padding(20)
                             .background(.regularMaterial)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -225,6 +281,95 @@ struct RepoListView: View {
                     withAnimation { toastMessage = nil }
                 }
             }
+        }
+    }
+}
+
+private struct CreateRepoSheet: View {
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    let onCreated: (GitHubRepo) -> Void
+
+    @State private var name = ""
+    @State private var repoDescription = ""
+    @State private var isPrivate = true
+    @State private var autoInit = true
+    @State private var isCreating = false
+    @State private var localError: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Thông tin Repository") {
+                    TextField("Tên repo (VD: MyNewApp)", text: $name)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    TextField("Mô tả ngắn (không bắt buộc)", text: $repoDescription)
+                }
+
+                Section {
+                    Picker("Quyền riêng tư", selection: $isPrivate) {
+                        Label("Private (Riêng tư)", systemImage: "lock.fill").tag(true)
+                        Label("Public (Công khai)", systemImage: "globe").tag(false)
+                    }
+                    .pickerStyle(.inline)
+
+                    Toggle("Tạo sẵn README.md", isOn: $autoInit)
+                } footer: {
+                    Text("Nên bật Tạo sẵn README.md để có nhánh main ngay, đẩy file ZIP vào được luôn.")
+                }
+
+                if let err = localError {
+                    Section {
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Tạo Repo mới")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Hủy") { dismiss() }
+                        .disabled(isCreating)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        if isCreating {
+                            ProgressView()
+                        } else {
+                            Text("Tạo")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(isCreating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func submit() async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isCreating = true
+        localError = nil
+        defer { isCreating = false }
+
+        if let created = await appState.createRepo(
+            name: trimmed,
+            description: repoDescription,
+            isPrivate: isPrivate,
+            autoInit: autoInit
+        ) {
+            onCreated(created)
+            dismiss()
+        } else {
+            localError = appState.errorMessage ?? "Không thể tạo repository."
         }
     }
 }

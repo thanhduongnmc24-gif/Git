@@ -83,6 +83,48 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(Array(pinnedRepoFullNames), forKey: pinnedKey)
     }
 
+    func createRepo(
+        name: String,
+        description: String,
+        isPrivate: Bool,
+        autoInit: Bool
+    ) async -> GitHubRepo? {
+        guard let client = apiClient else { return nil }
+        errorMessage = nil
+        do {
+            let created = try await client.createRepository(
+                name: name,
+                description: description,
+                isPrivate: isPrivate,
+                autoInit: autoInit
+            )
+            repos.insert(created, at: 0)
+            return created
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func updateVisibility(for repo: GitHubRepo, toPrivate: Bool) async -> Bool {
+        guard let client = apiClient else { return false }
+        errorMessage = nil
+        do {
+            let updated = try await client.updateRepositoryVisibility(
+                owner: repo.owner.login,
+                repo: repo.name,
+                isPrivate: toPrivate
+            )
+            if let idx = repos.firstIndex(where: { $0.id == repo.id }) {
+                repos[idx] = updated
+            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     func deleteRepo(_ repo: GitHubRepo) async -> Bool {
         guard let client = apiClient else { return false }
         errorMessage = nil

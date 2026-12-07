@@ -214,6 +214,37 @@ final class GitHubAPIClient {
         return try await perform(req, as: [GitHubRepo].self)
     }
 
+    func createRepository(
+        name: String,
+        description: String,
+        isPrivate: Bool,
+        autoInit: Bool
+    ) async throws -> GitHubRepo {
+        var body: [String: Any] = [
+            "name": name,
+            "private": isPrivate,
+            "auto_init": autoInit
+        ]
+        let trimmedDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDesc.isEmpty {
+            body["description"] = trimmedDesc
+        }
+        let req = try makeRequest(path: "/user/repos", method: "POST", body: body)
+        return try await perform(req, as: GitHubRepo.self)
+    }
+
+    func updateRepositoryVisibility(
+        owner: String,
+        repo: String,
+        isPrivate: Bool
+    ) async throws -> GitHubRepo {
+        let body: [String: Any] = [
+            "private": isPrivate
+        ]
+        let req = try makeRequest(path: "/repos/\(owner)/\(repo)", method: "PATCH", body: body)
+        return try await perform(req, as: GitHubRepo.self)
+    }
+
     func deleteRepository(owner: String, repo: String) async throws {
         let req = try makeRequest(path: "/repos/\(owner)/\(repo)", method: "DELETE")
         let (data, response) = try await session.data(for: req)
