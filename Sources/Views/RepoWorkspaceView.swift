@@ -168,7 +168,7 @@ struct PushView: View {
     @State private var selectedBranch: String = ""
     @State private var stagedFiles: [StagedFile] = []
     @State private var targetPrefix: String = ""
-    @State private var stripZipRootFolder: Bool = true
+    @State private var stripZipRootFolder: Bool = false
     @State private var commitMessage: String = ""
     @FocusState private var isTextFieldFocused: Bool
 
@@ -210,19 +210,6 @@ struct PushView: View {
                     .onSubmit { isTextFieldFocused = false }
 
                 Toggle("Bỏ thư mục gốc bọc ngoài file ZIP", isOn: $stripZipRootFolder)
-
-                if let rootFolder = detectedCommonRoot {
-                    HStack(spacing: 6) {
-                        Image(systemName: stripZipRootFolder ? "checkmark.circle.fill" : "folder.fill")
-                            .font(.caption)
-                            .foregroundStyle(stripZipRootFolder ? .green : .orange)
-                        Text(stripZipRootFolder
-                             ? "Đang tự động bỏ thư mục bọc ngoài: \(rootFolder)/"
-                             : "Đang giữ thư mục bọc ngoài: \(rootFolder)/")
-                            .font(.caption)
-                            .foregroundStyle(stripZipRootFolder ? .green : .orange)
-                    }
-                }
             }
 
             Section {
@@ -368,7 +355,11 @@ struct PushView: View {
         }
         .task {
             selectedBranch = repo.defaultBranch
+            importPendingSharedIfAny()
             await loadBranches()
+        }
+        .onChange(of: appState.pendingSharedURLs) { _ in
+            importPendingSharedIfAny()
         }
         .sheet(item: $activePicker) { picker in
             switch picker {
@@ -422,20 +413,26 @@ struct PushView: View {
         }
     }
 
-    private var detectedCommonRoot: String? {
-        ZipExtractor.detectSingleRootFolder(in: stagedFiles.map { $0.relativePath })
-    }
-
     private func effectivePath(for relativePath: String) -> String {
         let prefix = targetPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        var cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        if stripZipRootFolder, let root = detectedCommonRoot {
-            let rootPrefix = root + "/"
-            if cleanRel.hasPrefix(rootPrefix) {
-                cleanRel = String(cleanRel.dropFirst(rootPrefix.count))
-            }
-        }
+        let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         return prefix.isEmpty ? cleanRel : "\(prefix)/\(cleanRel)"
+    }
+
+
+    private func importPendingSharedIfAny() {
+        let shared = appState.consumePendingSharedURLs()
+        guard !shared.isEmpty else { return }
+
+        let zipURLs = shared.filter { $0.pathExtension.lowercased() == "zip" }
+        let otherURLs = shared.filter { $0.pathExtension.lowercased() != "zip" }
+
+        for zipURL in zipURLs {
+            handlePickedZip([zipURL])
+        }
+        if !otherURLs.isEmpty {
+            handlePickedFiles(otherURLs)
+        }
     }
 
     private func loadBranches() async {
@@ -453,6 +450,8 @@ struct PushView: View {
         errorMessage = nil
         lastCommitSHA = nil
         isImporting = true
+        let stripRoot = stripZipRootFolder
+
         Task.detached(priority: .userInitiated) {
             defer {
                 try? FileManager.default.removeItem(at: zipURL.deletingLastPathComponent())
@@ -460,7 +459,7 @@ struct PushView: View {
             do {
                 let extracted = try ZipExtractor.extractFiles(
                     from: zipURL,
-                    stripSingleRootFolder: false
+                    stripSingleRootFolder: stripRoot
                 )
                 await MainActor.run {
                     self.mergeStagedFiles(extracted)

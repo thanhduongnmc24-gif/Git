@@ -10,6 +10,7 @@ final class AppState: ObservableObject {
     @Published var isLoadingRepos = false
     @Published var isAuthenticating = false
     @Published var errorMessage: String?
+    @Published var pendingSharedURLs: [URL] = []
 
     private let pinnedKey = "gitlite_pinned_repos"
 
@@ -96,6 +97,35 @@ final class AppState: ObservableObject {
             errorMessage = error.localizedDescription
             return false
         }
+    }
+
+
+    func handleIncomingURL(_ url: URL) {
+        let didStart = url.startAccessingSecurityScopedResource()
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        let inboxDir = fm.temporaryDirectory.appendingPathComponent("GitLiteShare_\(UUID().uuidString)")
+        try? fm.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+        let destURL = inboxDir.appendingPathComponent(url.lastPathComponent)
+        try? fm.removeItem(at: destURL)
+
+        if (try? fm.copyItem(at: url, to: destURL)) != nil {
+            pendingSharedURLs.append(destURL)
+        }
+    }
+
+    func consumePendingSharedURLs() -> [URL] {
+        let items = pendingSharedURLs
+        pendingSharedURLs.removeAll()
+        return items
+    }
+
+    func clearPendingSharedURLs() {
+        for url in pendingSharedURLs {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+        pendingSharedURLs.removeAll()
     }
 
     func signOut() {

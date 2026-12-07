@@ -30,6 +30,34 @@ struct RepoListView: View {
     var body: some View {
         NavigationStack {
             List {
+                if !appState.pendingSharedURLs.isEmpty {
+                    Section {
+                        HStack(spacing: 10) {
+                            Image(systemName: "tray.and.arrow.down.fill")
+                                .font(.title3)
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Đã nhận \(appState.pendingSharedURLs.count) file từ Chia sẻ")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(appState.pendingSharedURLs.map { $0.lastPathComponent }.joined(separator: ", "))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                Text("Chạm vào dự án bên dưới để nạp sẵn và Push ngay.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.blue)
+                            }
+                            Spacer()
+                            Button("Hủy") {
+                                appState.clearPendingSharedURLs()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 if let error = appState.errorMessage {
                     Section {
                         Text(error)

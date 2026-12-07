@@ -14,6 +14,9 @@ struct GitLiteApp: App {
                 .onAppear {
                     releaseMonitor.requestPermissionIfNeeded()
                 }
+                .onOpenURL { url in
+                    appState.handleIncomingURL(url)
+                }
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .active {
                         releaseMonitor.checkAllWatchedOnForeground(client: appState.apiClient)

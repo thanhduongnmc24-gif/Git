@@ -17,6 +17,20 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: Sources
+        excludes:
+          - "ChromeDeskApp.swift"
+          - "Models/BrowserModels.swift"
+          - "Services/BrowserScripts.swift"
+          - "Services/WebTabController.swift"
+          - "ViewModels/BrowserViewModel.swift"
+          - "Views/BrowserRootView.swift"
+          - "Views/BrowserSheets.swift"
+          - "Views/ChromeAddressBar.swift"
+          - "Views/ChromeTabBar.swift"
+          - "Views/DesktopShortcutBar.swift"
+          - "Views/FindInPageBar.swift"
+          - "Views/NewTabPageView.swift"
+          - "Views/WebViewContainer.swift"
       - path: Assets.xcassets
     info:
       path: Info.plist
@@ -30,6 +44,18 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: ZIP Archive
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.zip-archive
+              - public.archive
+          - CFBundleTypeName: All Files
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.item
+              - public.data
+              - public.content
     dependencies:
       - package: ZIPFoundation
     settings:
