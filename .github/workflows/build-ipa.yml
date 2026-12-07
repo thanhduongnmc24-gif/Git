@@ -1,4 +1,4 @@
-name: Build ChromeDesk IPA
+name: Build GitLite IPA
 
 on:
   push:
@@ -25,13 +25,13 @@ jobs:
       - name: Build Unsigned App
         run: |
           xcodebuild \
-            -project ChromeDesk.xcodeproj \
-            -scheme ChromeDesk \
+            -project GitLite.xcodeproj \
+            -scheme GitLite \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CODE_SIGNING_IDENTITY="" \
+            CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
@@ -39,16 +39,16 @@ jobs:
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/ChromeDesk.app Payload/
-          ls -la Payload/ChromeDesk.app
-          zip -r -y ChromeDesk.ipa Payload
-          ls -lh ChromeDesk.ipa
+          cp -r build/Build/Products/Release-iphoneos/GitLite.app Payload/
+          ls -la Payload/GitLite.app
+          zip -r -y GitLite.ipa Payload
+          ls -lh GitLite.ipa
 
-      - name: Upload ChromeDesk IPA Artifact
+      - name: Upload GitLite IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ChromeDesk-IPA
-          path: ChromeDesk.ipa
+          name: GitLite-IPA
+          path: GitLite.ipa
           retention-days: 30
 
       - name: Publish to GitHub Release
@@ -56,9 +56,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
-          TITLE="ChromeDesk v1.0.${{ github.run_number }}"
+          TITLE="GitLite v1.0.${{ github.run_number }}"
           NOTES="Build tự động từ commit ${{ github.sha }}"
-          gh release create "$TAG" ChromeDesk.ipa \
+          gh release create "$TAG" GitLite.ipa \
             --title "$TITLE" \
             --notes "$NOTES" \
             --latest
