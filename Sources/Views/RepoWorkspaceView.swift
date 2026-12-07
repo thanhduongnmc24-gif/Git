@@ -85,6 +85,14 @@ struct RepoWorkspaceView: View {
     let repo: GitHubRepo
 
     @State private var selectedTab = 0
+    @State private var showVisibilityDialog = false
+    @State private var isUpdatingVisibility = false
+    @State private var visibilityToast: String?
+    @State private var visibilityToastIsError = false
+
+    private var currentRepo: GitHubRepo {
+        appState.repos.first(where: { $0.id == repo.id }) ?? repo
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -113,8 +121,68 @@ struct RepoWorkspaceView: View {
                 ActionsView(repo: repo)
             }
         }
-        .navigationTitle(repo.name)
+        .navigationTitle(currentRepo.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showVisibilityDialog = true
+                } label: {
+                    if isUpdatingVisibility {
+                        ProgressView()
+                    } else {
+                        Label(
+                            currentRepo.isPrivate ? "Private" : "Public",
+                            systemImage: currentRepo.isPrivate ? "lock.fill" : "globe"
+                        )
+                        .labelStyle(.titleAndIcon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(currentRepo.isPrivate ? .orange : .green)
+                    }
+                }
+                .disabled(isUpdatingVisibility)
+            }
+        }
+        .confirmationDialog(
+            "Đổi quyền riêng tư cho \(currentRepo.name)?",
+            isPresented: $showVisibilityDialog,
+            titleVisibility: .visible
+        ) {
+            let nextPrivate = !currentRepo.isPrivate
+            Button(nextPrivate ? "Chuyển sang Private (Riêng tư)" : "Chuyển sang Public (Công khai)") {
+                Task {
+                    isUpdatingVisibility = true
+                    let ok = await appState.updateVisibility(for: currentRepo, toPrivate: nextPrivate)
+                    isUpdatingVisibility = false
+                    if ok {
+                        showVisibilityToast("Đã chuyển \(currentRepo.name) sang \(nextPrivate ? "Private" : "Public")!", isError: false)
+                    } else {
+                        showVisibilityToast(appState.errorMessage ?? "Không thể đổi quyền riêng tư.", isError: true)
+                    }
+                }
+            }
+            Button("Hủy", role: .cancel) {}
+        }
+        .overlay(alignment: .top) {
+            if let msg = visibilityToast {
+                HStack(spacing: 8) {
+                    Image(systemName: visibilityToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(.white)
+                    Text(msg)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(visibilityToastIsError ? Color.red.opacity(0.92) : Color.green.opacity(0.92))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .overlay(alignment: .bottom) {
             if let alertMsg = releaseMonitor.latestAlertMessage {
                 HStack(spacing: 10) {
@@ -152,6 +220,21 @@ struct RepoWorkspaceView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func showVisibilityToast(_ message: String, isError: Bool) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            visibilityToastIsError = isError
+            visibilityToast = message
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await MainActor.run {
+                if visibilityToast == message {
+                    withAnimation { visibilityToast = nil }
+                }
             }
         }
     }
