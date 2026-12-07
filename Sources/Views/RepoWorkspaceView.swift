@@ -441,9 +441,7 @@ struct PushView: View {
             importPendingSharedIfAny()
             await loadBranches()
         }
-        .onChange(of: appState.pendingSharedURLs) { _ in
-            importPendingSharedIfAny()
-        }
+
         .sheet(item: $activePicker) { picker in
             switch picker {
             case .zip:

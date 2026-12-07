@@ -11,6 +11,7 @@ final class AppState: ObservableObject {
     @Published var isAuthenticating = false
     @Published var errorMessage: String?
     @Published var pendingSharedURLs: [URL] = []
+    @Published var shareReturnTrigger = UUID()
 
     private let pinnedKey = "gitlite_pinned_repos"
 
@@ -154,6 +155,7 @@ final class AppState: ObservableObject {
 
         if (try? fm.copyItem(at: url, to: destURL)) != nil {
             pendingSharedURLs.append(destURL)
+            shareReturnTrigger = UUID()
         }
     }
 

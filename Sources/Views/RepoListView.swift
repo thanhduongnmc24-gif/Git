@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RepoListView: View {
     @EnvironmentObject var appState: AppState
+    @State private var navigationPath: [GitHubRepo] = []
     @State private var searchText = ""
     @State private var showSignOutConfirm = false
     @State private var showCreateRepoSheet = false
@@ -32,7 +33,7 @@ struct RepoListView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             List {
                 if !appState.pendingSharedURLs.isEmpty {
                     Section {
@@ -83,7 +84,7 @@ struct RepoListView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(filteredRepos) { repo in
-                            NavigationLink(destination: RepoWorkspaceView(repo: repo)) {
+                            NavigationLink(value: repo) {
                                 RepoRow(
                                     repo: repo,
                                     isPinned: appState.pinnedRepoFullNames.contains(repo.fullName)
@@ -129,6 +130,12 @@ struct RepoListView: View {
                 }
             }
             .navigationTitle("GitLite")
+            .navigationDestination(for: GitHubRepo.self) { repo in
+                RepoWorkspaceView(repo: repo)
+            }
+            .onChange(of: appState.shareReturnTrigger) { _ in
+                navigationPath.removeAll()
+            }
             .searchable(text: $searchText, prompt: "Tìm repository...")
             .refreshable {
                 await appState.refreshRepos()
