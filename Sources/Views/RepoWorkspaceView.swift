@@ -111,7 +111,7 @@ struct RepoWorkspaceView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .background(Color(.secondarySystemBackground))
 
             switch selectedTab {
@@ -314,8 +314,8 @@ struct PushView: View {
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                     }
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .padding(.horizontal, 12)
                     .background(Color.blue.opacity(0.1))
                     .foregroundStyle(.blue)
                     .overlay(
@@ -325,7 +325,7 @@ struct PushView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 .disabled(isImporting || isPushing)
 
                 Button {
@@ -338,8 +338,8 @@ struct PushView: View {
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                     }
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .padding(.horizontal, 12)
                     .background(Color.indigo.opacity(0.1))
                     .foregroundStyle(.indigo)
                     .overlay(
@@ -349,7 +349,7 @@ struct PushView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 .disabled(isImporting || isPushing)
 
                 if isImporting {
@@ -439,7 +439,7 @@ struct PushView: View {
                         }
                         Spacer()
                     }
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 11)
                     .background((isPushing || isImporting || stagedFiles.isEmpty) ? Color.gray.opacity(0.45) : Color.blue)
                     .foregroundStyle(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -477,6 +477,7 @@ struct PushView: View {
                 }
             }
         }
+        .modifier(CompactListModifier())
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -698,46 +699,66 @@ struct ReleasesView: View {
 
     var body: some View {
         List {
+            // Thanh 2 nút gọn nằm ngang: Làm mới & Bật thông báo
             Section {
-                Button {
-                    Task { await loadReleases() }
-                } label: {
-                    HStack {
-                        Image(systemName: "arrow.clockwise")
-                        Text(isLoading ? "Đang tải mới Releases..." : "Làm mới danh sách Releases ngay")
-                        Spacer()
-                        if isLoading {
-                            ProgressView()
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await loadReleases() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isLoading {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text("Làm mới")
                         }
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.blue.opacity(0.1))
+                        .foregroundStyle(.blue)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(Color.blue.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
-                }
-                .disabled(isLoading)
+                    .buttonStyle(.plain)
+                    .disabled(isLoading)
 
-                Button {
-                    if releaseMonitor.isWatching(repo) {
-                        releaseMonitor.stopWatching(repo: repo)
-                    } else if let client = appState.apiClient {
-                        releaseMonitor.startWatching(repo: repo, client: client)
-                    }
-                } label: {
-                    HStack {
-                        Image(systemName: releaseMonitor.isWatching(repo) ? "bell.badge.fill" : "bell")
-                            .foregroundStyle(releaseMonitor.isWatching(repo) ? .orange : .blue)
-                        Text(releaseMonitor.isWatching(repo)
-                             ? "Đang canh ngầm tối đa 15 phút (bấm để tắt)"
-                             : "Bật thông báo khi có Release mới")
-                        Spacer()
+                    Button {
                         if releaseMonitor.isWatching(repo) {
-                            ProgressView()
+                            releaseMonitor.stopWatching(repo: repo)
+                        } else if let client = appState.apiClient {
+                            releaseMonitor.startWatching(repo: repo, client: client)
                         }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: releaseMonitor.isWatching(repo) ? "bell.badge.fill" : "bell")
+                            Text(releaseMonitor.isWatching(repo) ? "Đang canh (15p)" : "Báo Release mới")
+                                .lineLimit(1)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(releaseMonitor.isWatching(repo) ? Color.orange.opacity(0.15) : Color(.tertiarySystemFill))
+                        .foregroundStyle(releaseMonitor.isWatching(repo) ? .orange : .primary)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(releaseMonitor.isWatching(repo) ? Color.orange.opacity(0.45) : Color.secondary.opacity(0.3), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
+                    .buttonStyle(.plain)
                 }
+                .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
             }
 
             if let error = errorMessage {
                 Section {
                     Text(error)
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(.red)
                 }
             }
@@ -745,80 +766,98 @@ struct ReleasesView: View {
             if isLoading && releases.isEmpty {
                 HStack {
                     Spacer()
-                    ProgressView("Đang tải danh sách Releases...")
+                    ProgressView("Đang tải Releases...")
+                        .font(.footnote)
                     Spacer()
                 }
-                .padding(.vertical, 24)
+                .padding(.vertical, 16)
             } else if releases.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Chưa có Release nào.")
-                        .font(.headline)
-                    Text("Khi workflow build xong và xuất bản Release, file .ipa sẽ hiện tại đây để anh hai tải thẳng về máy hoặc mở bằng ESign.")
-                        .font(.footnote)
+                        .font(.subheadline.weight(.semibold))
+                    Text("Khi workflow build xong và xuất bản Release, file .ipa sẽ hiện tại đây để tải thẳng về máy.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 4)
             } else {
-                ForEach(releases) { release in
-                    Section {
-                        if release.assets.isEmpty {
-                            Text("Không có file đính kèm trong bản phát hành này.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(release.assets) { asset in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "app.badge.fill" : "doc.fill")
-                                            .font(.title3)
-                                            .foregroundStyle(asset.name.lowercased().hasSuffix(".ipa") ? .blue : .secondary)
+                Section("Danh sách phát hành (\(releases.count))") {
+                    ForEach(releases) { release in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(release.name?.isEmpty == false ? (release.name ?? release.tagName) : release.tagName)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if let dateStr = release.publishedAt {
+                                    Text(formatISO(dateStr))
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
 
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(asset.name)
-                                                .font(.subheadline.weight(.semibold))
-                                                .lineLimit(2)
-                                            Text(asset.formattedSize)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
+                            if release.assets.isEmpty {
+                                Text("Không có file đính kèm.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(release.assets) { asset in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: asset.name.lowercased().hasSuffix(".ipa") ? "app.badge.fill" : "doc.fill")
+                                                .font(.subheadline)
+                                                .foregroundStyle(asset.name.lowercased().hasSuffix(".ipa") ? .blue : .secondary)
 
-                                        Spacer()
-
-                                        Button {
-                                            Task { await download(asset: asset) }
-                                        } label: {
-                                            if downloadingAssetId == asset.id {
-                                                ProgressView()
-                                            } else {
-                                                Label("Tải", systemImage: "arrow.down.circle.fill")
-                                                    .font(.subheadline.weight(.semibold))
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(asset.name)
+                                                    .font(.footnote.weight(.semibold))
+                                                    .lineLimit(1)
+                                                Text(asset.formattedSize)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
                                             }
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                        .disabled(downloadingAssetId != nil)
-                                    }
 
-                                    if downloadingAssetId == asset.id {
-                                        ProgressView(value: downloadProgress)
+                                            Spacer(minLength: 6)
+
+                                            Button {
+                                                Task { await download(asset: asset) }
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    if downloadingAssetId == asset.id {
+                                                        ProgressView()
+                                                            .controlSize(.mini)
+                                                            .tint(.white)
+                                                    } else {
+                                                        Image(systemName: "arrow.down.circle.fill")
+                                                        Text("Tải")
+                                                    }
+                                                }
+                                                .font(.caption.weight(.semibold))
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(Color.blue)
+                                                .foregroundStyle(.white)
+                                                .clipShape(Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(downloadingAssetId != nil)
+                                        }
+
+                                        if downloadingAssetId == asset.id {
+                                            ProgressView(value: downloadProgress)
+                                        }
                                     }
                                 }
-                                .padding(.vertical, 4)
                             }
                         }
-                    } header: {
-                        HStack {
-                            Text(release.name?.isEmpty == false ? (release.name ?? release.tagName) : release.tagName)
-                            Spacer()
-                            if let dateStr = release.publishedAt {
-                                Text(formatISO(dateStr))
-                                    .font(.caption2)
-                            }
-                        }
+                        .padding(.vertical, 2)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                     }
                 }
             }
         }
+        .modifier(CompactListModifier())
         .refreshable {
             await loadReleases()
         }
@@ -945,6 +984,7 @@ struct ActionsView: View {
                 }
             }
         }
+        .modifier(CompactListModifier())
         .refreshable {
             await loadRuns()
         }
@@ -1274,7 +1314,7 @@ private struct WorkspaceTabButton: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .background(isSelected ? Color.blue : Color(.systemBackground))
             .foregroundStyle(isSelected ? .white : .primary)
             .overlay(
@@ -1285,5 +1325,18 @@ private struct WorkspaceTabButton: View {
             .shadow(color: isSelected ? Color.blue.opacity(0.28) : .clear, radius: 4, y: 2)
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct CompactListModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content
+                .listSectionSpacing(10)
+                .environment(\.defaultMinListRowHeight, 34)
+        } else {
+            content
+                .environment(\.defaultMinListRowHeight, 34)
+        }
     }
 }
