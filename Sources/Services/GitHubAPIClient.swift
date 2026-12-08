@@ -407,6 +407,47 @@ final class GitHubAPIClient {
         _ = try await perform(req, as: GitHubContentUpdateResponse.self)
     }
 
+    /// Tải toàn bộ mã nguồn của nhánh hiện tại dưới dạng file .zip (hỗ trợ cả Repo Private & Public)
+    func downloadRepoZipball(
+        owner: String,
+        repo: String,
+        branch: String,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        guard let url = URL(string: baseURL + "/repos/\(owner)/\(repo)/zipball/\(encodedBranch)") else {
+            throw GitHubAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("GitLite-iOS", forHTTPHeaderField: "User-Agent")
+
+        let downloadDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GitLiteDownloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloadDir, withIntermediateDirectories: true)
+        let safeBranch = branch.replacingOccurrences(of: "/", with: "-")
+        let destURL = downloadDir.appendingPathComponent("\(repo)-\(safeBranch).zip")
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = AssetDownloadDelegate(
+                destinationURL: destURL,
+                onProgress: progress,
+                continuation: continuation
+            )
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForResource = 300
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.urlCache = nil
+            let downloadSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            let task = downloadSession.downloadTask(with: request)
+            task.resume()
+        }
+    }
+
     /// Tải trực tiếp file đính kèm trong Release (hỗ trợ cả Repo Private & Public)
     func downloadReleaseAsset(
         asset: GitHubReleaseAsset,

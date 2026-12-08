@@ -1,6 +1,21 @@
 import SwiftUI
 import UIKit
 
+private struct ZipShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ZipShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 struct FileBrowserView: View {
     @EnvironmentObject var appState: AppState
     let repo: GitHubRepo
@@ -19,6 +34,9 @@ struct FileBrowserView: View {
     @State private var fileToDelete: GitHubContentItem?
     @State private var isDeleting = false
     @State private var statusBanner: String?
+    @State private var isDownloadingZip = false
+    @State private var zipDownloadProgress: Double = 0
+    @State private var downloadedZipShareItem: ZipShareItem?
 
     private var activeBranch: String {
         selectedBranch.isEmpty ? repo.defaultBranch : selectedBranch
@@ -71,6 +89,21 @@ struct FileBrowserView: View {
                 }
 
                 Button {
+                    Task { await downloadAllAsZip() }
+                } label: {
+                    if isDownloadingZip {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Label("ZIP", systemImage: "arrow.down.doc.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isDownloadingZip)
+
+                Button {
                     newFileName = ""
                     showNewFileAlert = true
                 } label: {
@@ -82,6 +115,24 @@ struct FileBrowserView: View {
             .padding(.horizontal)
             .padding(.vertical, 6)
             .background(Color(.secondarySystemBackground))
+
+            if isDownloadingZip {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Đang tải toàn bộ code nhánh \(activeBranch) dạng .zip...")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if zipDownloadProgress > 0 {
+                        ProgressView(value: zipDownloadProgress)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color.blue.opacity(0.08))
+            }
 
             if let banner = statusBanner {
                 HStack {
@@ -230,6 +281,33 @@ struct FileBrowserView: View {
             Button("Hủy", role: .cancel) {
                 fileToDelete = nil
             }
+        }
+        .sheet(item: $downloadedZipShareItem) { item in
+            ZipShareSheet(items: [item.url])
+        }
+    }
+
+    private func downloadAllAsZip() async {
+        guard let client = appState.apiClient else { return }
+        isDownloadingZip = true
+        zipDownloadProgress = 0
+        errorMessage = nil
+        statusBanner = nil
+        defer { isDownloadingZip = false }
+
+        do {
+            let localURL = try await client.downloadRepoZipball(
+                owner: repo.owner.login,
+                repo: repo.name,
+                branch: activeBranch
+            ) { ratio in
+                Task { @MainActor in
+                    self.zipDownloadProgress = ratio
+                }
+            }
+            downloadedZipShareItem = ZipShareItem(url: localURL)
+        } catch {
+            errorMessage = "Lỗi tải file ZIP: \(error.localizedDescription)"
         }
     }
 
