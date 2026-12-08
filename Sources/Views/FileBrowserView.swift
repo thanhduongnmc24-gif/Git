@@ -91,16 +91,26 @@ struct FileBrowserView: View {
                 Button {
                     Task { await downloadAllAsZip() }
                 } label: {
-                    if isDownloadingZip {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("ZIP", systemImage: "arrow.down.doc.fill")
-                            .font(.caption.weight(.semibold))
+                    HStack(spacing: 4) {
+                        if isDownloadingZip {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.down.doc.fill")
+                            Text("ZIP")
+                        }
                     }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.blue.opacity(0.12))
+                    .foregroundStyle(.blue)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(Color.blue.opacity(0.4), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .disabled(isDownloadingZip)
 
                 Button {
@@ -108,9 +118,17 @@ struct FileBrowserView: View {
                     showNewFileAlert = true
                 } label: {
                     Image(systemName: "doc.badge.plus")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.green.opacity(0.12))
+                        .foregroundStyle(.green)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(Color.green.opacity(0.4), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             .padding(.horizontal)
             .padding(.vertical, 6)

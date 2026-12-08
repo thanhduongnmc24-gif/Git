@@ -96,15 +96,23 @@ struct RepoWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Chế độ", selection: $selectedTab) {
-                Text("Push").tag(0)
-                Text("Files").tag(1)
-                Text("Releases").tag(2)
-                Text("Actions").tag(3)
+            HStack(spacing: 8) {
+                WorkspaceTabButton(title: "Push", icon: "arrow.up.circle.fill", isSelected: selectedTab == 0) {
+                    selectedTab = 0
+                }
+                WorkspaceTabButton(title: "Files", icon: "folder.fill", isSelected: selectedTab == 1) {
+                    selectedTab = 1
+                }
+                WorkspaceTabButton(title: "Releases", icon: "shippingbox.fill", isSelected: selectedTab == 2) {
+                    selectedTab = 2
+                }
+                WorkspaceTabButton(title: "Actions", icon: "play.circle.fill", isSelected: selectedTab == 3) {
+                    selectedTab = 3
+                }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .background(Color(.secondarySystemBackground))
 
             switch selectedTab {
             case 0:
@@ -299,15 +307,49 @@ struct PushView: View {
                 Button {
                     activePicker = .zip
                 } label: {
-                    Label("Chọn file .zip (tự giải nén)", systemImage: "doc.zipper")
+                    HStack {
+                        Image(systemName: "doc.zipper")
+                            .font(.title3)
+                        Text("Chọn file .zip (tự giải nén)")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 14)
+                    .background(Color.blue.opacity(0.1))
+                    .foregroundStyle(.blue)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.blue.opacity(0.4), lineWidth: 1.2)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 .disabled(isImporting || isPushing)
 
                 Button {
                     activePicker = .files
                 } label: {
-                    Label("Chọn file lẻ (nhiều file)", systemImage: "doc.badge.plus")
+                    HStack {
+                        Image(systemName: "doc.badge.plus")
+                            .font(.title3)
+                        Text("Chọn file lẻ (nhiều file)")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 14)
+                    .background(Color.indigo.opacity(0.1))
+                    .foregroundStyle(.indigo)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.indigo.opacity(0.4), lineWidth: 1.2)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 .disabled(isImporting || isPushing)
 
                 if isImporting {
@@ -379,22 +421,31 @@ struct PushView: View {
                 }
 
                 Button {
+                    isTextFieldFocused = false
                     Task { await performPush() }
                 } label: {
-                    HStack {
+                    HStack(spacing: 8) {
                         Spacer()
                         if isPushing {
                             ProgressView()
-                                .padding(.trailing, 6)
+                                .tint(.white)
                             Text("Đang đẩy lên GitHub...")
+                                .font(.headline)
                         } else {
                             Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
                             Text("Commit & Push (\(stagedFiles.count) file)")
-                                .fontWeight(.semibold)
+                                .font(.headline)
                         }
                         Spacer()
                     }
+                    .padding(.vertical, 14)
+                    .background((isPushing || isImporting || stagedFiles.isEmpty) ? Color.gray.opacity(0.45) : Color.blue)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 .disabled(isPushing || isImporting || stagedFiles.isEmpty)
             }
 
@@ -625,6 +676,7 @@ struct PushView: View {
             stagedFiles.removeAll()
             commitMessage = ""
             releaseMonitor.startWatching(repo: repo, client: client)
+            onOpenActions()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1204,4 +1256,34 @@ private func statusLabel(status: String?, conclusion: String?) -> String {
         return conclusion ?? "completed"
     }
     return status ?? "queued"
+}
+
+private struct WorkspaceTabButton: View {
+    let title: String
+    let icon: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(isSelected ? Color.blue : Color(.systemBackground))
+            .foregroundStyle(isSelected ? .white : .primary)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(isSelected ? Color.blue : Color.secondary.opacity(0.35), lineWidth: isSelected ? 2 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .shadow(color: isSelected ? Color.blue.opacity(0.28) : .clear, radius: 4, y: 2)
+        }
+        .buttonStyle(.plain)
+    }
 }

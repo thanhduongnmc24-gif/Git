@@ -6,6 +6,7 @@ struct RepoListView: View {
     @State private var searchText = ""
     @State private var showSignOutConfirm = false
     @State private var showCreateRepoSheet = false
+    @State private var showHelpSheet = false
 
     @State private var repoToDelete: GitHubRepo?
     @State private var deleteConfirmInput = ""
@@ -126,7 +127,13 @@ struct RepoListView: View {
                         Text("Tài khoản: @\(user.login) (\(appState.repos.count) repo)")
                     }
                 } footer: {
-                    Text("Vuốt phải để ghim, vuốt trái để đổi Public/Private hoặc xóa dự án.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Vuốt phải để ghim, vuốt trái để đổi Public/Private hoặc xóa dự án.")
+                        Text("GitLite \(AppVersionInfo.displayString) • Nguyễn Thanh Dương")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
                 }
             }
             .navigationTitle("GitLite")
@@ -141,20 +148,57 @@ struct RepoListView: View {
                 await appState.refreshRepos()
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showHelpSheet = true
+                    } label: {
+                        Label("Help", systemImage: "questionmark.circle.fill")
+                            .labelStyle(.titleAndIcon)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.blue.opacity(0.12))
+                            .foregroundStyle(.blue)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.blue.opacity(0.35), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         showCreateRepoSheet = true
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
+                        Label("Tạo", systemImage: "plus.circle.fill")
+                            .labelStyle(.titleAndIcon)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.blue)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
                     Button(role: .destructive) {
                         showSignOutConfirm = true
                     } label: {
                         Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(7)
+                            .background(Color.red.opacity(0.1))
+                            .foregroundStyle(.red)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.red.opacity(0.3), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                 }
+            }
+            .sheet(isPresented: $showHelpSheet) {
+                HelpAboutView()
             }
             .sheet(isPresented: $showCreateRepoSheet) {
                 CreateRepoSheet { created in
