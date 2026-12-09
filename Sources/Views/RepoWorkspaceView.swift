@@ -690,6 +690,7 @@ struct ReleasesView: View {
     let repo: GitHubRepo
 
     @State private var releases: [GitHubRelease] = []
+    @State private var onlyWithAssets = true
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -697,60 +698,73 @@ struct ReleasesView: View {
     @State private var downloadProgress: Double = 0
     @State private var shareFileItem: ShareFileItem?
 
+    private var displayedReleases: [GitHubRelease] {
+        let sorted = releases.sorted { $0.sortDateString > $1.sortDateString }
+        if onlyWithAssets {
+            return sorted.filter { !$0.assets.isEmpty }
+        }
+        return sorted
+    }
+
     var body: some View {
         List {
-            // Thanh 2 nút gọn nằm ngang: Làm mới & Bật thông báo
+            // Thanh nút gọn nằm ngang: Làm mới & Báo Release mới + lọc bản có file
             Section {
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await loadReleases() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isLoading {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
+                VStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await loadReleases() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isLoading {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text("Làm mới")
                             }
-                            Text("Làm mới")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color.blue.opacity(0.1))
+                            .foregroundStyle(.blue)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9)
+                                    .stroke(Color.blue.opacity(0.35), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                         }
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(Color.blue.opacity(0.1))
-                        .foregroundStyle(.blue)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .stroke(Color.blue.opacity(0.35), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isLoading)
+                        .buttonStyle(.plain)
+                        .disabled(isLoading)
 
-                    Button {
-                        if releaseMonitor.isWatching(repo) {
-                            releaseMonitor.stopWatching(repo: repo)
-                        } else if let client = appState.apiClient {
-                            releaseMonitor.startWatching(repo: repo, client: client)
+                        Button {
+                            if releaseMonitor.isWatching(repo) {
+                                releaseMonitor.stopWatching(repo: repo)
+                            } else if let client = appState.apiClient {
+                                releaseMonitor.startWatching(repo: repo, client: client)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: releaseMonitor.isWatching(repo) ? "bell.badge.fill" : "bell")
+                                Text(releaseMonitor.isWatching(repo) ? "Đang canh (15p)" : "Báo Release mới")
+                                    .lineLimit(1)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(releaseMonitor.isWatching(repo) ? Color.orange.opacity(0.15) : Color(.tertiarySystemFill))
+                            .foregroundStyle(releaseMonitor.isWatching(repo) ? .orange : .primary)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9)
+                                    .stroke(releaseMonitor.isWatching(repo) ? Color.orange.opacity(0.45) : Color.secondary.opacity(0.3), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: releaseMonitor.isWatching(repo) ? "bell.badge.fill" : "bell")
-                            Text(releaseMonitor.isWatching(repo) ? "Đang canh (15p)" : "Báo Release mới")
-                                .lineLimit(1)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(releaseMonitor.isWatching(repo) ? Color.orange.opacity(0.15) : Color(.tertiarySystemFill))
-                        .foregroundStyle(releaseMonitor.isWatching(repo) ? .orange : .primary)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .stroke(releaseMonitor.isWatching(repo) ? Color.orange.opacity(0.45) : Color.secondary.opacity(0.3), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+
+                    Toggle("Chỉ hiện bản có file đính kèm (.ipa, .zip...)", isOn: $onlyWithAssets)
+                        .font(.caption)
                 }
                 .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
             }
@@ -771,36 +785,58 @@ struct ReleasesView: View {
                     Spacer()
                 }
                 .padding(.vertical, 16)
-            } else if releases.isEmpty {
+            } else if displayedReleases.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Chưa có Release nào.")
+                    Text(releases.isEmpty ? "Chưa có Release nào." : "Không có bản nào chứa file đính kèm.")
                         .font(.subheadline.weight(.semibold))
-                    Text("Khi workflow build xong và xuất bản Release, file .ipa sẽ hiện tại đây để tải thẳng về máy.")
+                    Text(releases.isEmpty
+                         ? "Khi workflow build xong và xuất bản Release, file .ipa sẽ hiện tại đây để tải thẳng về máy."
+                         : "Tắt công tắc lọc bên trên để xem cả các bản Release trống/nháp.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
             } else {
-                Section("Danh sách phát hành (\(releases.count))") {
-                    ForEach(releases) { release in
-                        VStack(alignment: .leading, spacing: 6) {
+                Section("Danh sách phát hành (\(displayedReleases.count))") {
+                    ForEach(displayedReleases) { release in
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(release.name?.isEmpty == false ? (release.name ?? release.tagName) : release.tagName)
                                     .font(.caption.weight(.bold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                Spacer()
-                                if let dateStr = release.publishedAt {
-                                    Text(formatISO(dateStr))
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+
+                                if release.draft == true {
+                                    Text("Draft")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.orange.opacity(0.18))
+                                        .foregroundStyle(.orange)
+                                        .clipShape(Capsule())
                                 }
+
+                                Spacer()
+
+                                if let dateStr = release.publishedAt ?? release.createdAt {
+                                    Text(formatClockAndRelative(dateStr))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            // Hiển thị ghi chú / mô tả commit hoặc workflow sinh ra bản Release này
+                            if let notes = release.body?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                                Text(notes.replacingOccurrences(of: "\n", with: " • "))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
                             }
 
                             if release.assets.isEmpty {
                                 Text("Không có file đính kèm.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
                             } else {
                                 ForEach(release.assets) { asset in
                                     VStack(alignment: .leading, spacing: 4) {
@@ -900,15 +936,6 @@ struct ReleasesView: View {
             errorMessage = "Lỗi tải \(asset.name): \(error.localizedDescription)"
         }
     }
-
-    private func formatISO(_ iso: String) -> String {
-        let parser = ISO8601DateFormatter()
-        guard let date = parser.date(from: iso) else { return "" }
-        let rel = RelativeDateTimeFormatter()
-        rel.locale = Locale(identifier: "vi_VN")
-        rel.unitsStyle = .short
-        return rel.localizedString(for: date, relativeTo: Date())
-    }
 }
 
 struct ActionsView: View {
@@ -916,25 +943,80 @@ struct ActionsView: View {
     let repo: GitHubRepo
 
     @State private var runs: [WorkflowRun] = []
+    @State private var selectedWorkflowName: String = "Tất cả"
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    private var workflowNames: [String] {
+        var unique: [String] = []
+        for run in runs {
+            let wf = run.name ?? "Workflow"
+            if !unique.contains(wf) {
+                unique.append(wf)
+            }
+        }
+        return ["Tất cả"] + unique
+    }
+
+    private var filteredRuns: [WorkflowRun] {
+        if selectedWorkflowName == "Tất cả" {
+            return runs
+        }
+        return runs.filter { ($0.name ?? "Workflow") == selectedWorkflowName }
+    }
 
     var body: some View {
         List {
             Section {
-                Button {
-                    Task { await loadRuns() }
-                } label: {
-                    HStack {
-                        Image(systemName: "arrow.clockwise")
-                        Text(isLoading ? "Đang cập nhật..." : "Làm mới tiến độ build")
-                        Spacer()
-                        if isLoading {
-                            ProgressView()
+                VStack(spacing: 8) {
+                    Button {
+                        Task { await loadRuns() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isLoading {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text(isLoading ? "Đang cập nhật..." : "Làm mới tiến độ build")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.blue.opacity(0.1))
+                        .foregroundStyle(.blue)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(Color.blue.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoading)
+
+                    if workflowNames.count > 2 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(workflowNames, id: \.self) { wfName in
+                                    let active = selectedWorkflowName == wfName
+                                    Button {
+                                        selectedWorkflowName = wfName
+                                    } label: {
+                                        Text(wfName)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(active ? Color.blue : Color(.tertiarySystemFill))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 }
-                .disabled(isLoading)
+                .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
             }
 
             if let error = errorMessage {
@@ -951,35 +1033,72 @@ struct ActionsView: View {
                     ProgressView("Đang tải GitHub Actions...")
                     Spacer()
                 }
-                .padding(.vertical, 24)
-            } else if runs.isEmpty {
+                .padding(.vertical, 20)
+            } else if filteredRuns.isEmpty {
                 Text("Chưa có lượt chạy GitHub Actions nào.")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(runs) { run in
-                    NavigationLink(destination: ActionRunDetailView(repo: repo, run: run)) {
-                        HStack(spacing: 12) {
-                            statusIcon(status: run.status, conclusion: run.conclusion)
-                                .font(.title3)
+                Section("Lịch sử chạy (\(filteredRuns.count))") {
+                    ForEach(filteredRuns) { run in
+                        NavigationLink(destination: ActionRunDetailView(repo: repo, run: run)) {
+                            HStack(alignment: .top, spacing: 10) {
+                                statusIcon(status: run.status, conclusion: run.conclusion)
+                                    .font(.title3)
+                                    .padding(.top, 2)
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(run.displayTitle ?? run.name ?? "Workflow")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    // Tên Workflow + số lần chạy (#334)
+                                    HStack(spacing: 6) {
+                                        Text(run.name ?? "Workflow")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.indigo.opacity(0.14))
+                                            .foregroundStyle(.indigo)
+                                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                                            .lineLimit(1)
 
-                                HStack(spacing: 8) {
-                                    if let branch = run.headBranch {
-                                        Text(branch)
+                                        if let num = run.runNumber {
+                                            Text("#\(num)")
+                                                .font(.caption2.monospaced().weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+
+                                        Spacer()
+
+                                        if let started = run.runStartedAt ?? run.createdAt {
+                                            Text(formatClockAndRelative(started))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
-                                    Text("•")
-                                    Text(statusLabel(status: run.status, conclusion: run.conclusion))
+
+                                    // Tiêu đề commit
+                                    Text(run.displayTitle ?? run.name ?? "Workflow")
+                                        .font(.footnote.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+
+                                    // Nhánh + Commit SHA + Trạng thái
+                                    HStack(spacing: 6) {
+                                        if let branch = run.headBranch {
+                                            Text(branch)
+                                        }
+                                        if let sha = run.headSha {
+                                            Text("•")
+                                            Text(String(sha.prefix(7)))
+                                                .font(.system(.caption2, design: .monospaced))
+                                        }
+                                        Text("•")
+                                        Text(statusLabel(status: run.status, conclusion: run.conclusion))
+                                    }
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                                 }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                             }
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                     }
                 }
             }
@@ -1001,6 +1120,9 @@ struct ActionsView: View {
 
         do {
             runs = try await client.fetchWorkflowRuns(owner: repo.owner.login, repo: repo.name)
+            if !workflowNames.contains(selectedWorkflowName) {
+                selectedWorkflowName = "Tất cả"
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1034,9 +1156,14 @@ struct ActionRunDetailView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(run.displayTitle ?? run.name ?? "Workflow")
                             .font(.subheadline.weight(.semibold))
-                        Text("Nhánh: \(run.headBranch ?? repo.defaultBranch)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text("\(run.name ?? "Workflow")\(run.runNumber.map { " #\($0)" } ?? "") • \(run.headBranch ?? repo.defaultBranch)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.indigo)
+                        if let started = run.runStartedAt ?? run.createdAt {
+                            Text("Bắt đầu: \(formatClockAndRelative(started))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -1339,4 +1466,19 @@ private struct CompactListModifier: ViewModifier {
                 .environment(\.defaultMinListRowHeight, 34)
         }
     }
+}
+
+private func formatClockAndRelative(_ iso: String) -> String {
+    let parser = ISO8601DateFormatter()
+    guard let date = parser.date(from: iso) else { return "" }
+
+    let clock = DateFormatter()
+    clock.dateFormat = "HH:mm dd/MM"
+    let clockStr = clock.string(from: date)
+
+    let rel = RelativeDateTimeFormatter()
+    rel.locale = Locale(identifier: "vi_VN")
+    rel.unitsStyle = .abbreviated
+    let relStr = rel.localizedString(for: date, relativeTo: Date())
+    return "\(clockStr) • \(relStr)"
 }

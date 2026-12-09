@@ -88,20 +88,26 @@ struct WorkflowRun: Codable, Identifiable {
     let id: Int
     let name: String?
     let displayTitle: String?
+    let runNumber: Int?
+    let headSha: String?
     let status: String?
     let conclusion: String?
     let headBranch: String?
     let createdAt: String?
+    let runStartedAt: String?
     let htmlUrl: String
 
     enum CodingKeys: String, CodingKey {
         case id
         case name
         case displayTitle = "display_title"
+        case runNumber = "run_number"
+        case headSha = "head_sha"
         case status
         case conclusion
         case headBranch = "head_branch"
         case createdAt = "created_at"
+        case runStartedAt = "run_started_at"
         case htmlUrl = "html_url"
     }
 }
@@ -111,6 +117,9 @@ struct GitHubRelease: Codable, Identifiable {
     let tagName: String
     let name: String?
     let body: String?
+    let draft: Bool?
+    let prerelease: Bool?
+    let createdAt: String?
     let publishedAt: String?
     let htmlUrl: String
     let assets: [GitHubReleaseAsset]
@@ -120,9 +129,16 @@ struct GitHubRelease: Codable, Identifiable {
         case tagName = "tag_name"
         case name
         case body
+        case draft
+        case prerelease
+        case createdAt = "created_at"
         case publishedAt = "published_at"
         case htmlUrl = "html_url"
         case assets
+    }
+
+    var sortDateString: String {
+        publishedAt ?? createdAt ?? ""
     }
 }
 
