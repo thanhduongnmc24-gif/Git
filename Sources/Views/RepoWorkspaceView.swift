@@ -96,21 +96,24 @@ struct RepoWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 5) {
                 WorkspaceTabButton(title: "Push", icon: "arrow.up.circle.fill", isSelected: selectedTab == 0) {
                     selectedTab = 0
                 }
                 WorkspaceTabButton(title: "Files", icon: "folder.fill", isSelected: selectedTab == 1) {
                     selectedTab = 1
                 }
-                WorkspaceTabButton(title: "Releases", icon: "shippingbox.fill", isSelected: selectedTab == 2) {
+                WorkspaceTabButton(title: "Commits", icon: "clock.arrow.circlepath", isSelected: selectedTab == 2) {
                     selectedTab = 2
                 }
-                WorkspaceTabButton(title: "Actions", icon: "play.circle.fill", isSelected: selectedTab == 3) {
+                WorkspaceTabButton(title: "Releases", icon: "shippingbox.fill", isSelected: selectedTab == 3) {
                     selectedTab = 3
                 }
+                WorkspaceTabButton(title: "Actions", icon: "play.circle.fill", isSelected: selectedTab == 4) {
+                    selectedTab = 4
+                }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(Color(.secondarySystemBackground))
 
@@ -118,12 +121,17 @@ struct RepoWorkspaceView: View {
             case 0:
                 PushView(
                     repo: repo,
-                    onOpenReleases: { selectedTab = 2 },
-                    onOpenActions: { selectedTab = 3 }
+                    onOpenReleases: { selectedTab = 3 },
+                    onOpenActions: { selectedTab = 4 }
                 )
             case 1:
                 FileBrowserView(repo: repo)
             case 2:
+                CommitsView(
+                    repo: repo,
+                    onOpenActions: { selectedTab = 4 }
+                )
+            case 3:
                 ReleasesView(repo: repo)
             default:
                 ActionsView(repo: repo)
@@ -202,7 +210,7 @@ struct RepoWorkspaceView: View {
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 4)
                     Button("Mở") {
-                        selectedTab = 2
+                        selectedTab = 3
                         withAnimation { releaseMonitor.latestAlertMessage = nil }
                     }
                     .font(.caption.bold())
@@ -947,6 +955,10 @@ struct ActionsView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
 
+    @State private var cancellingRunId: Int?
+    @State private var runPendingCancel: WorkflowRun?
+    @State private var cancelNotice: String?
+
     private var workflowNames: [String] {
         var unique: [String] = []
         for run in runs {
@@ -1019,6 +1031,14 @@ struct ActionsView: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
             }
 
+            if let notice = cancelNotice {
+                Section {
+                    Label(notice, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+            }
+
             if let error = errorMessage {
                 Section {
                     Text(error)
@@ -1040,64 +1060,97 @@ struct ActionsView: View {
             } else {
                 Section("Lịch sử chạy (\(filteredRuns.count))") {
                     ForEach(filteredRuns) { run in
-                        NavigationLink(destination: ActionRunDetailView(repo: repo, run: run)) {
-                            HStack(alignment: .top, spacing: 10) {
-                                statusIcon(status: run.status, conclusion: run.conclusion)
-                                    .font(.title3)
-                                    .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 6) {
+                            NavigationLink(destination: ActionRunDetailView(repo: repo, run: run)) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    statusIcon(status: run.status, conclusion: run.conclusion)
+                                        .font(.title3)
+                                        .padding(.top, 2)
 
-                                VStack(alignment: .leading, spacing: 4) {
-                                    // Tên Workflow + số lần chạy (#334)
-                                    HStack(spacing: 6) {
-                                        Text(run.name ?? "Workflow")
-                                            .font(.caption2.weight(.bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.indigo.opacity(0.14))
-                                            .foregroundStyle(.indigo)
-                                            .clipShape(RoundedRectangle(cornerRadius: 5))
-                                            .lineLimit(1)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        // Tên Workflow + số lần chạy (#334)
+                                        HStack(spacing: 6) {
+                                            Text(run.name ?? "Workflow")
+                                                .font(.caption2.weight(.bold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.indigo.opacity(0.14))
+                                                .foregroundStyle(.indigo)
+                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                .lineLimit(1)
 
-                                        if let num = run.runNumber {
-                                            Text("#\(num)")
-                                                .font(.caption2.monospaced().weight(.semibold))
-                                                .foregroundStyle(.secondary)
+                                            if let num = run.runNumber {
+                                                Text("#\(num)")
+                                                    .font(.caption2.monospaced().weight(.semibold))
+                                                    .foregroundStyle(.secondary)
+                                            }
+
+                                            Spacer()
+
+                                            if let started = run.runStartedAt ?? run.createdAt {
+                                                Text(formatClockAndRelative(started))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
 
-                                        Spacer()
+                                        // Tiêu đề commit
+                                        Text(run.displayTitle ?? run.name ?? "Workflow")
+                                            .font(.footnote.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
 
-                                        if let started = run.runStartedAt ?? run.createdAt {
-                                            Text(formatClockAndRelative(started))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-
-                                    // Tiêu đề commit
-                                    Text(run.displayTitle ?? run.name ?? "Workflow")
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-
-                                    // Nhánh + Commit SHA + Trạng thái
-                                    HStack(spacing: 6) {
-                                        if let branch = run.headBranch {
-                                            Text(branch)
-                                        }
-                                        if let sha = run.headSha {
+                                        // Nhánh + Commit SHA + Trạng thái
+                                        HStack(spacing: 6) {
+                                            if let branch = run.headBranch {
+                                                Text(branch)
+                                            }
+                                            if let sha = run.headSha {
+                                                Text("•")
+                                                Text(String(sha.prefix(7)))
+                                                    .font(.system(.caption2, design: .monospaced))
+                                            }
                                             Text("•")
-                                            Text(String(sha.prefix(7)))
-                                                .font(.system(.caption2, design: .monospaced))
+                                            Text(statusLabel(status: run.status, conclusion: run.conclusion))
                                         }
-                                        Text("•")
-                                        Text(statusLabel(status: run.status, conclusion: run.conclusion))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                     }
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
                                 }
                             }
-                            .padding(.vertical, 2)
+
+                            if run.isCancellable {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        runPendingCancel = run
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if cancellingRunId == run.id {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                            } else {
+                                                Image(systemName: "stop.circle.fill")
+                                            }
+                                            Text(cancellingRunId == run.id ? "Đang hủy..." : "Hủy lượt chạy")
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.red.opacity(0.12))
+                                        .foregroundStyle(.red)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(Color.red.opacity(0.4), lineWidth: 1)
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(cancellingRunId != nil)
+                                }
+                            }
                         }
+                        .padding(.vertical, 2)
                         .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                     }
                 }
@@ -1109,6 +1162,24 @@ struct ActionsView: View {
         }
         .task {
             await loadRuns()
+        }
+        .alert("Hủy lượt chạy Action?", isPresented: Binding(
+            get: { runPendingCancel != nil },
+            set: { if !$0 { runPendingCancel = nil } }
+        )) {
+            Button("Hủy ngay", role: .destructive) {
+                if let target = runPendingCancel {
+                    runPendingCancel = nil
+                    Task { await cancelRun(target) }
+                }
+            }
+            Button("Đóng", role: .cancel) {
+                runPendingCancel = nil
+            }
+        } message: {
+            if let target = runPendingCancel {
+                Text("Dừng lượt chạy \"\(target.name ?? "Workflow")\"\(target.runNumber.map { " #\($0)" } ?? "") đang chạy trên nhánh \(target.headBranch ?? repo.defaultBranch)?")
+            }
         }
     }
 
@@ -1127,6 +1198,23 @@ struct ActionsView: View {
             errorMessage = error.localizedDescription
         }
     }
+
+    private func cancelRun(_ run: WorkflowRun) async {
+        guard let client = appState.apiClient else { return }
+        cancellingRunId = run.id
+        errorMessage = nil
+        cancelNotice = nil
+        defer { cancellingRunId = nil }
+
+        do {
+            try await client.cancelWorkflowRun(owner: repo.owner.login, repo: repo.name, runId: run.id)
+            cancelNotice = "Đã gửi lệnh hủy \(run.name ?? "Workflow")\(run.runNumber.map { " #\($0)" } ?? ""). GitHub sẽ dừng sau vài giây."
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await loadRuns()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 }
 
 struct ActionRunDetailView: View {
@@ -1136,6 +1224,9 @@ struct ActionRunDetailView: View {
 
     @State private var jobs: [WorkflowJob] = []
     @State private var isLoading = false
+    @State private var isCancelling = false
+    @State private var showCancelAlert = false
+    @State private var cancelNotice: String?
     @State private var errorMessage: String?
     @State private var autoRefresh = true
     @State private var selectedLogJob: WorkflowJob?
@@ -1165,6 +1256,41 @@ struct ActionRunDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+
+                if isStillRunning {
+                    Button {
+                        showCancelAlert = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Spacer()
+                            if isCancelling {
+                                ProgressView().controlSize(.mini)
+                                Text("Đang gửi lệnh hủy...")
+                            } else {
+                                Image(systemName: "stop.circle.fill")
+                                Text("Hủy lượt chạy Action này")
+                            }
+                            Spacer()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.vertical, 8)
+                        .background(Color.red.opacity(0.12))
+                        .foregroundStyle(.red)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.red.opacity(0.45), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isCancelling)
+                }
+
+                if let notice = cancelNotice {
+                    Label(notice, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
                 }
 
                 Toggle("Tự cập nhật mỗi 5 giây khi đang build", isOn: $autoRefresh)
@@ -1250,6 +1376,14 @@ struct ActionRunDetailView: View {
                 }
             }
         }
+        .alert("Hủy lượt chạy Action?", isPresented: $showCancelAlert) {
+            Button("Hủy ngay", role: .destructive) {
+                Task { await cancelCurrentRun() }
+            }
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            Text("Dừng lượt chạy \"\(run.name ?? "Workflow")\"\(run.runNumber.map { " #\($0)" } ?? "") đang chạy?")
+        }
         .sheet(item: $selectedLogJob) { job in
             NavigationStack {
                 JobLogViewerView(repo: repo, job: job)
@@ -1265,6 +1399,23 @@ struct ActionRunDetailView: View {
 
         do {
             jobs = try await client.fetchWorkflowJobs(owner: repo.owner.login, repo: repo.name, runId: run.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func cancelCurrentRun() async {
+        guard let client = appState.apiClient else { return }
+        isCancelling = true
+        errorMessage = nil
+        cancelNotice = nil
+        defer { isCancelling = false }
+
+        do {
+            try await client.cancelWorkflowRun(owner: repo.owner.login, repo: repo.name, runId: run.id)
+            cancelNotice = "Đã gửi lệnh hủy lượt chạy Action. Đang chờ GitHub dừng..."
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await loadJobs()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1433,29 +1584,31 @@ private struct WorkspaceTabButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                 Text(title)
-                    .font(.caption.weight(.bold))
+                    .font(.caption2.weight(.bold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
+            .padding(.horizontal, 2)
             .background(isSelected ? Color.blue : Color(.systemBackground))
             .foregroundStyle(isSelected ? .white : .primary)
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 11)
                     .stroke(isSelected ? Color.blue : Color.secondary.opacity(0.35), lineWidth: isSelected ? 2 : 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
             .shadow(color: isSelected ? Color.blue.opacity(0.28) : .clear, radius: 4, y: 2)
         }
         .buttonStyle(.plain)
     }
 }
 
-private struct CompactListModifier: ViewModifier {
+struct CompactListModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 17.0, *) {
             content
@@ -1468,7 +1621,7 @@ private struct CompactListModifier: ViewModifier {
     }
 }
 
-private func formatClockAndRelative(_ iso: String) -> String {
+func formatClockAndRelative(_ iso: String) -> String {
     let parser = ISO8601DateFormatter()
     guard let date = parser.date(from: iso) else { return "" }
 

@@ -20,6 +20,9 @@ enum GitHubAPIError: LocalizedError {
                 }
                 return "Token thiếu quyền truy cập (403). Hãy kiểm tra quyền của Token."
             } else if code == 409 {
+                if !message.isEmpty {
+                    return "Xung đột trạng thái (409): \(message)"
+                }
                 return "Xung đột phiên bản (409). File đã bị thay đổi trên GitHub, hãy tải lại."
             }
             return "Lỗi GitHub (\(code)): \(message)"
@@ -269,10 +272,114 @@ final class GitHubAPIClient {
         return try await perform(req, as: [GitHubBranch].self)
     }
 
+    // MARK: - Commits & Rollback API
+
+    func fetchCommits(
+        owner: String,
+        repo: String,
+        branch: String,
+        page: Int = 1,
+        perPage: Int = 30
+    ) async throws -> [GitHubCommitListItem] {
+        let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? branch
+        let req = try makeRequest(
+            path: "/repos/\(owner)/\(repo)/commits?sha=\(encodedBranch)&per_page=\(perPage)&page=\(page)"
+        )
+        return try await perform(req, as: [GitHubCommitListItem].self)
+    }
+
+    /// Khôi phục an toàn: tạo một commit mới trên đầu nhánh với toàn bộ cây thư mục giống hệt bản commit cũ
+    func restoreToCommit(
+        owner: String,
+        repo: String,
+        branch: String,
+        targetCommit: GitHubCommitListItem
+    ) async throws -> String {
+        let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        let refReq = try makeRequest(path: "/repos/\(owner)/\(repo)/git/ref/heads/\(encodedBranch)")
+        let refRes = try await perform(refReq, as: GitRefResponse.self)
+        let latestCommitSHA = refRes.object.sha
+
+        let shortTitle = String(targetCommit.titleLine.prefix(60))
+        let newCommitBody: [String: Any] = [
+            "message": "Khôi phục về \(targetCommit.shortSHA): \(shortTitle)",
+            "tree": targetCommit.commit.tree.sha,
+            "parents": [latestCommitSHA]
+        ]
+        let newCommitReq = try makeRequest(
+            path: "/repos/\(owner)/\(repo)/git/commits",
+            method: "POST",
+            body: newCommitBody
+        )
+        let newCommitRes = try await perform(newCommitReq, as: GitNewCommitResponse.self)
+
+        let patchBody: [String: Any] = [
+            "sha": newCommitRes.sha,
+            "force": false
+        ]
+        let patchReq = try makeRequest(
+            path: "/repos/\(owner)/\(repo)/git/refs/heads/\(encodedBranch)",
+            method: "PATCH",
+            body: patchBody
+        )
+        _ = try await perform(patchReq, as: GitRefResponse.self)
+        return newCommitRes.sha
+    }
+
+    /// Reset cứng: đưa nhánh lùi thẳng về SHA commit cũ (xóa bỏ các commit mới hơn trên nhánh)
+    func hardResetToCommit(
+        owner: String,
+        repo: String,
+        branch: String,
+        targetSHA: String
+    ) async throws {
+        let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        let patchBody: [String: Any] = [
+            "sha": targetSHA,
+            "force": true
+        ]
+        let patchReq = try makeRequest(
+            path: "/repos/\(owner)/\(repo)/git/refs/heads/\(encodedBranch)",
+            method: "PATCH",
+            body: patchBody
+        )
+        _ = try await perform(patchReq, as: GitRefResponse.self)
+    }
+
+    // MARK: - GitHub Actions API
+
     func fetchWorkflowRuns(owner: String, repo: String) async throws -> [WorkflowRun] {
-        let req = try makeRequest(path: "/repos/\(owner)/\(repo)/actions/runs?per_page=15")
+        let req = try makeRequest(path: "/repos/\(owner)/\(repo)/actions/runs?per_page=25")
         let res = try await perform(req, as: WorkflowRunsResponse.self)
         return res.workflowRuns
+    }
+
+    func cancelWorkflowRun(owner: String, repo: String, runId: Int) async throws {
+        let req = try makeRequest(
+            path: "/repos/\(owner)/\(repo)/actions/runs/\(runId)/cancel",
+            method: "POST"
+        )
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw GitHubAPIError.httpError(statusCode: 0, message: "Phản hồi không hợp lệ.")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 403 {
+                throw GitHubAPIError.httpError(
+                    statusCode: 403,
+                    message: "Token thiếu quyền hủy Action. Hãy bật Actions: Read and write (Fine-grained PAT) hoặc scope repo/workflow (Classic PAT)."
+                )
+            }
+            if http.statusCode == 409 {
+                throw GitHubAPIError.httpError(
+                    statusCode: 409,
+                    message: "Lượt chạy Action này đã kết thúc hoặc đang được hủy."
+                )
+            }
+            let msg = (try? JSONDecoder().decode(GitHubErrorPayload.self, from: data).message)
+                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw GitHubAPIError.httpError(statusCode: http.statusCode, message: msg)
+        }
     }
 
     func fetchWorkflowJobs(owner: String, repo: String, runId: Int) async throws -> [WorkflowJob] {

@@ -76,6 +76,59 @@ struct GitNewCommitResponse: Codable {
     }
 }
 
+struct GitHubCommitListItem: Codable, Identifiable {
+    struct CommitDetail: Codable {
+        struct CommitAuthor: Codable {
+            let name: String?
+            let date: String?
+        }
+        struct TreeInfo: Codable {
+            let sha: String
+        }
+        let message: String
+        let author: CommitAuthor?
+        let committer: CommitAuthor?
+        let tree: TreeInfo
+    }
+
+    struct AuthorAccount: Codable {
+        let login: String
+    }
+
+    let sha: String
+    let commit: CommitDetail
+    let author: AuthorAccount?
+    let htmlUrl: String?
+
+    var id: String { sha }
+
+    enum CodingKeys: String, CodingKey {
+        case sha
+        case commit
+        case author
+        case htmlUrl = "html_url"
+    }
+
+    var shortSHA: String {
+        String(sha.prefix(7))
+    }
+
+    var titleLine: String {
+        commit.message
+            .components(separatedBy: .newlines)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? commit.message
+    }
+
+    var authorDisplayName: String {
+        author?.login ?? commit.author?.name ?? "Unknown"
+    }
+
+    var dateString: String? {
+        commit.committer?.date ?? commit.author?.date
+    }
+}
+
 struct WorkflowRunsResponse: Codable {
     let workflowRuns: [WorkflowRun]
 
@@ -109,6 +162,10 @@ struct WorkflowRun: Codable, Identifiable {
         case createdAt = "created_at"
         case runStartedAt = "run_started_at"
         case htmlUrl = "html_url"
+    }
+
+    var isCancellable: Bool {
+        status != "completed"
     }
 }
 
